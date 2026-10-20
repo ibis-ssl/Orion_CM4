@@ -1,4 +1,4 @@
-﻿# CM4 セットアップ
+# CM4 セットアップ
 
 この手順は Raspberry Pi CM4 上で実行します。作業ディレクトリは `/home/ibis/Orion_CM4` を前提にしています。
 
@@ -69,7 +69,7 @@ journalctl -u control_server.service -f
 
 ## 2台目以降・以後の更新
 
-2台目以降のセットアップや、以後のコード更新は、この手順を1台ずつ手動で行う代わりに、ホスト PC から `cm4-fleet` で複数台へ一括デプロイできます。詳細は [フリート管理](doc/fleet.md) を参照してください。
+各CM4で初期セットアップを一度実行した後のコード更新は、ホストPCから`cm4-fleet`で一括デプロイできます。`bootstrap`はSSH鍵を配布する処理であり、`deploy`はAPT・Python依存の導入を代替しません。詳細は [フリート管理](doc/fleet.md) を参照してください。
 
 ```powershell
 uv sync --extra fleet
@@ -136,14 +136,13 @@ uv run cm4-fleet deploy --all
 ./cm4/bin/ai_cmd_v2.out --debug
 ```
 
-位置制御の詳細は [制御パケット](doc/control_packet.md) と
-[overview](doc/overview.md) を参照してください。
+位置制御の実装は[位置制御](doc/position_control.md)、通信契約は[specsの制御パケット](specs/common/control_packet.md)を参照してください。
 
 ### robot_feedback.out
 
 - `-n` でIP指定(例:101)
 - `/dev/serial0` の**唯一の読み手**です。UART から読んだ 128B を multicast へ再配信すると
-  同時に、`127.0.0.1:(50000 + 機体番号)` へ loopback unicast でも投げます。
+  同時に、`127.0.0.1:(50100 + ロボットID)` へ loopback unicast でも投げます。
   `ai_cmd_v2.out` はこれを受けて位置制御ループを閉じます。
 
 ```bash
@@ -154,7 +153,7 @@ uv run cm4-fleet deploy --all
 
 シミュレータ環境で CM4 の役を演じるプロセスです。実機では使いません。
 `ai_cmd_v2.out` と**同一の位置制御ソース**をリンクしています。
-使い方は [overview](doc/overview.md) の「ロボット側位置制御」の節を参照してください。
+使い方は[sim運用](doc/simulation.md)を参照してください。
 
 ```bash
 ./cm4/bin/cm4_sim.out --help

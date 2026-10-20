@@ -1,4 +1,4 @@
-﻿# Orion_CM4
+# Orion_CM4
 
 Orion 用 CM4 制御、カメラ配信、ホスト側監視ツール一式です。
 
@@ -16,6 +16,14 @@ Orion 用 CM4 制御、カメラ配信、ホスト側監視ツール一式です
   - 複数台の CM4 を操作する Web 管理 UI です。
 - `doc/`
   - 仕様と運用メモです。日本語で記述します。
+
+## 共通仕様の取得
+
+`specs/`はGitサブモジュールです。文書を読む環境で次を実行します。
+
+```powershell
+git submodule update --init specs
+```
 
 ## CM4 側
 
@@ -76,25 +84,17 @@ docker compose up --build
 
 Docker build context は `host/robot-manager/` です。
 
-## 接続規則
+## ドキュメント
 
-機体番号を `N` とすると:
+システム全体で共有する通信契約は[specs](specs/README.md)、CM4内の実装と運用は[概要](doc/overview.md)を入口にします。
 
-- AI 制御指令: `192.168.20.(100 + N):12345`（UDP ユニキャスト、先頭CHECK_COUNTER + 指令64バイト）
-- 位置制御設定: `192.168.20.(100 + N):12350`（UDP ユニキャスト、28バイト）
-- 制御 API: `192.168.20.(100 + N):8000`
-- カメラ API: `192.168.20.(100 + N):8001`
-- カメラ multicast: `224.5.10.(100 + N):5100 + N`
-- robot feedback multicast: `224.5.20.(100 + N):50000 + (100 + N)`
+| システム共通仕様（specs） | このrepoの実装・操作 |
+|---|---|
+| [ネットワーク](specs/common/system_overview.md) | [CM4セットアップ](SETUP.md) |
+| [制御パケット](specs/common/control_packet.md)、[設定パケット](specs/common/config_packet.md) | [ブリッジ](doc/bridge.md)、[位置制御](doc/position_control.md) |
+| [フィードバック](specs/common/feedback_packet.md) | [ホストツール](doc/host_tools.md) |
+| [停止判定](specs/common/safety_stop.md) | [カメラ](doc/camera.md) |
+| [MCU更新](specs/common/firmware_update.md) | [更新ツール](doc/firmware_update.md)、[フリート管理](doc/fleet.md) |
+| [シミュレーション連携](specs/pc/simulation.md) | [sim運用](doc/simulation.md) |
 
-## 詳細ドキュメント
-
-- [概要](doc/overview.md)
-- [開発とドキュメントのルール](doc/development.md)
-- [CM4 セットアップ](SETUP.md)
-- [ホスト PC 側ツール](doc/host_tools.md)
-- [フリート管理(OTA・複数台一括設定)](doc/fleet.md)
-- [MCUファームウェア更新](doc/firmware_update.md)
-- [カメラ制御・デバッグ](doc/camera.md)
-- [制御パケット](doc/control_packet.md)
-- [フィードバックパケット](doc/feedback_packet.md)
+[開発と文書のルール](doc/development.md)に従って更新します。

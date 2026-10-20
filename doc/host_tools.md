@@ -1,4 +1,4 @@
-﻿# ホスト PC 側ツール
+# ホスト PC 側ツール
 
 ホスト側で実行する Python ツールは `host/` にまとめています。
 
@@ -60,13 +60,9 @@ CM4 側カメラサーバーの raw/mask 画像、座標、HSV 設定を確認�
 uv run cam-viewer --machine-no 10
 ```
 
-## 共通監視ツール（予定）
-
-Orionと4WSを同じ画面で監視するメインPCツールは、CM4が送る[55バイトの共通状態パケット](cm4_status_packet_proposal.md)を使用します。マイコン側の生フィードバックは解釈しません。このツールと共通パケットの送信は未実装です。
-
 ## 生フィードバック用デバッグツール
 
-以下のCLIとQtビューアはOrionMainと4WS Mainの128バイト生フィードバックを扱います。UDP転送コピーの同期値`0xAB 0xEA`（OrionMain）と`0xAB 0xEB`（4WS Main）で機体を自動判別し、両機種とも共通のデコーダを使います。必要なら`--machine-type orion`または`--machine-type 4ws`で受信する種別を指定できます。共通状態パケットの監視ツールとは別です。4WS Mainの生データ配信は未実装です。
+以下のCLIとQtビューアはOrionMainと4WS Mainの128バイト生フィードバックを扱います。UDP転送コピーの[共通仕様のUDP同期値](../specs/common/feedback_packet.md#ヘッダ)で機体を自動判別し、両機種とも共通のデコーダを使います。CRC不一致は診断値として表示し、未知の同期値・指定種別との不一致・不正な操舵角符号はdecode errorとして扱います。必要なら`--machine-type orion`または`--machine-type 4ws`で受信する種別を指定できます。共通状態の設計は[specsの提案](../specs/proposals/cm4_status_packet.md)を参照してください。4WS Mainの生データ配信は未実装です。
 
 ### `robot-feedback-receiver`
 
@@ -91,7 +87,7 @@ uv run robot-feedback-viewer --machine-no 10 --interface-ip 192.168.20.200
 uv run robot-feedback-viewer --machine-no 10 --machine-type 4ws
 ```
 
-デコーダと表示項目は[共通feedback配置](feedback_packet.md)に対応しています。
+デコーダと表示項目は[共通feedback配置](../specs/common/feedback_packet.md)に対応しています。
 
 ## フリート管理ツール
 
@@ -118,3 +114,13 @@ uv run cm4-fleet status --all
 - `host/apps/robot_feedback_viewer.py`
 - `host/apps/cm4_fleet_cli.py`
 - `host/lib/fleet/`
+
+## 指令タイミング診断
+
+`command-timing-probe`は停止フラグ付きの指令を周期送信し、送信時刻をCSVへ保存します。宛先は`--host`で指定し、`--robot-id`をパケットの識別子として送ることはありません。simを対象にする場合は対応する機体別ポートを指定します。
+
+```powershell
+uv run command-timing-probe --host 192.168.20.108 --robot-id 8 --seconds 30 --output .\timing_run1
+```
+
+`analyze-command-timing`は複数runを時計ドメインごとに集計します。CM4単独の受信観測には`cm4/bridge/udp_rx_monitor.py`を使います。通常ブリッジと同じUDPポートへ並行bindしないでください。
