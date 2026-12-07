@@ -10,7 +10,7 @@
 //
 // feedback は simulator-cli から 127.0.0.1:(50100+id) へ届き、実機の
 // robot_feedback.out と同じ multicast 224.5.20.(100+id):(50100+id) へ再配信する。
-// crane と host ツールはそこを見るので、実機と同じポートマップのまま使える。
+// 共通形式を検証し、位置制御にはその位置欄を使う。旧 Simulator 形式は明示指定で受ける。
 //
 // 【制約】制御則は cm4/control/position_controller.cpp を実機バイナリと
 // 同一ソースとしてリンクする。ここに制御則を書いてはならない。
@@ -40,9 +40,9 @@
 #include <vector>
 
 #include "../control/position_controller.h"
+#include "cm4_sim_feedback_adapter.h"
 #include "config_packet.h"
 #include "robot_command_ops.h"
-#include "robot_feedback_packet.h"
 #include "robot_packet.h"
 
 namespace
@@ -53,7 +53,6 @@ constexpr int kCmdSize = 64;
 constexpr int kSlotSize = kCmdSize + 1;
 constexpr int kInputPacketSize = kSlotSize;  // craneからの自機宛てユニキャスト: 65B
 constexpr int kPacketSize = kSlotSize * kRobotSlots;  // simulator-cliへの出力: 715B
-// feedback のレイアウトと位置の取り出しは robot_feedback_packet.h が正本。
 constexpr int kFeedbackSize = FEEDBACK_PACKET_SIZE;
 
 constexpr uint8_t kEmptySlotRobotId = 0xFF;  // 担当しないスロットの印
@@ -74,6 +73,8 @@ struct Options
   // 再配信先は入力ポートと独立。simulator-cli の feedback を別ポートで受けても、
   // crane の crane_robot_receiver は 50100+id 固定なので再配信先は動かせない。
   int feedback_relay_port_base = 50100;
+  // 入力形式は構成で指定し、チェックサムから推測しない。
+  orion::sim_feedback::FeedbackFormat simulator_feedback_format = orion::sim_feedback::FeedbackFormat::Common;
   // feedback 再配信の送出インタフェース。既定でループバックに固定する。
   //
   // 省略して IP_MULTICAST_IF を設定しないと、OS は既定ルートのインタフェース
@@ -111,6 +112,8 @@ void printUsage(const char * argv0)
     "  --out-addr 127.0.0.1      simulator-cli の待つアドレス\n"
     "  --out-port 12346          simulator-cli の --ibis-port と揃える\n"
     "  --feedback-port-base 50100 simulator-cli の --ibis-feedback-port-base と揃える\n"
+    "  --simulator-feedback-format legacy|common\n"
+    "                            Simulator feedback 入力形式 (既定: common)、自動判定なし\n"
     "  --feedback-relay-port-base 50100\n"
     "                            multicast 再配信の宛先ポート。crane の\n"
     "                            crane_robot_receiver は 50100+id 固定なので通常は既定のまま\n"
@@ -184,6 +187,17 @@ bool parseOptions(int argc, char * argv[], Options * o)
     } else if (a == "--feedback-port-base") {
       if (!next(&v)) return false;
       o->feedback_port_base = atoi(v);
+    } else if (a == "--simulator-feedback-format") {
+      if (!next(&v)) return false;
+      const std::string format = v;
+      if (format == "legacy") {
+        o->simulator_feedback_format = orion::sim_feedback::FeedbackFormat::LegacySimulator;
+      } else if (format == "common") {
+        o->simulator_feedback_format = orion::sim_feedback::FeedbackFormat::Common;
+      } else {
+        fprintf(stderr, "--simulator-feedback-format は legacy か common です\n");
+        return false;
+      }
     } else if (a == "--config-port") {
       if (!next(&v)) return false;
       o->config_port = atoi(v);
@@ -584,6 +598,7 @@ int main(int argc, char * argv[])
   printf("  crane 入力      : 0.0.0.0:%d (機体別65B)\n", opt.in_port);
   printf("  simulator 出力  : %s:%d (mode 3, 715B)\n", opt.out_addr.c_str(), opt.out_port);
   printf("  feedback 入力   : 127.0.0.1:%d+id\n", opt.feedback_port_base);
+  printf("  feedback 入力形式: %s\n", opt.simulator_feedback_format == orion::sim_feedback::FeedbackFormat::Common ? "common" : "legacy");
   printf("  設定入力        : 0.0.0.0:%d (28B)\n", opt.config_port);
   if (opt.feedback_relay) printf("  feedback 再配信 : 224.5.20.(100+id):%d+id\n", opt.feedback_relay_port_base);
   printf("  担当スロット    :");
@@ -601,7 +616,8 @@ int main(int argc, char * argv[])
 
   uint8_t rx[kInputPacketSize + 64];
   uint8_t tx[kPacketSize];
-  uint8_t fb[kFeedbackSize + 64];
+  uint8_t fb[kFeedbackSize];
+  uint8_t crane_feedback[kFeedbackSize];
   uint8_t check_counter = 0;
   uint64_t ff_rejected_count = 0;
   bool ff_rejected_warned = false;
@@ -635,14 +651,16 @@ int main(int argc, char * argv[])
   auto drainFeedback = [&]() {
     for (int id : opt.robot_ids) {
       while (true) {
-        const ssize_t n = recv(robots[id].feedback_sock, fb, sizeof(fb), MSG_DONTWAIT);
+        const ssize_t n = recv(robots[id].feedback_sock, fb, sizeof(fb), MSG_DONTWAIT | MSG_TRUNC);
         if (n < 0) break;
-        if (!decodeFeedbackPosition(fb, static_cast<size_t>(n), robots[id].feedback_pos)) continue;
+        if (!orion::sim_feedback::adaptSimulatorFeedback(
+              fb, static_cast<size_t>(n), opt.simulator_feedback_format, crane_feedback,
+              robots[id].feedback_pos)) continue;
         robots[id].has_feedback = true;
         robots[id].feedback_time_ms = clock.nowMs();
 
         if (relay_sock >= 0) {
-          sendto(relay_sock, fb, kFeedbackSize, 0, reinterpret_cast<struct sockaddr *>(&robots[id].relay_dst), sizeof(robots[id].relay_dst));
+          sendto(relay_sock, crane_feedback, kFeedbackSize, 0, reinterpret_cast<struct sockaddr *>(&robots[id].relay_dst), sizeof(robots[id].relay_dst));
         }
       }
     }
