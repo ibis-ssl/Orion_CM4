@@ -18,6 +18,18 @@ BIN_DIR="${SBC_BIN_DIR:-${CM4_DIR}/bin}"
 # -O2 と警告は付けるが、-march などチップ固有の指定はホストビルドを壊すので入れない。
 CXXFLAGS=(-std=gnu++17 -O2 -Wall -Wextra -pthread)
 
+# 診断パケットの build_id / build_dirty を埋め込む。.git が無い環境 (Docker ビルド等)
+# では既定値へフォールバックする。
+BUILD_ID_HEX="00000000"
+BUILD_DIRTY=0
+if command -v git >/dev/null 2>&1 && git -C "${CM4_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  BUILD_ID_HEX="$(git -C "${CM4_DIR}" rev-parse --short=8 HEAD 2>/dev/null || echo 00000000)"
+  if [[ -n "$(git -C "${CM4_DIR}" status --porcelain 2>/dev/null || true)" ]]; then
+    BUILD_DIRTY=1
+  fi
+fi
+CXXFLAGS+=(-DORION_BUILD_ID_HEX=\"${BUILD_ID_HEX}\" -DORION_BUILD_DIRTY=${BUILD_DIRTY})
+
 RUN_TESTS=1
 # ビルド対象。all = 実機用も含めた全 5 本、sim = cm4_sim.out に必要なものだけ。
 # Dockerfile は sim を指定する (イメージに入るのは cm4_sim.out 1 本だけなので、

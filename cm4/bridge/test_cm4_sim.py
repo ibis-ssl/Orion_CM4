@@ -38,7 +38,9 @@ from packet_codec import (  # noqa: E402
     MODE_POSITION_TARGET, PACKET_SIZE, SLOT_SIZE, SLOTS, STOP_EMERGENCY_BIT,
     TARGET_GLOBAL_POS_X_HIGH, TARGET_GLOBAL_POS_Y_HIGH, TARGET_GLOBAL_THETA_HIGH,
     TERMINAL_VELOCITY_HIGH, VISION_GLOBAL_THETA_HIGH, VISION_GLOBAL_X_HIGH, VISION_GLOBAL_Y_HIGH,
-    build_config_packet, decode_two_byte, encode_two_byte)
+    PATH_VALID_BIT, SEQUENCE_VALID_BIT, DIAG_PACKET_SIZE, DIAG_FLAG_PATH_REJECTED,
+    DIAG_FLAG_PASSTHROUGH, build_config_packet, build_config_packet_v3, decode_diag_packet,
+    decode_two_byte, encode_two_byte)
 
 
 def build_packet(robot_id, command):
@@ -137,6 +139,7 @@ class Cm4Sim:
         # テストでは既定の 50100 を塞がないよう、入力と同じ値を明示指定する。
         relay_port_base = feedback_base if relay_port_base is None else relay_port_base
         self.feedback_relay_port_base = relay_port_base
+        self.diag_port_base = 51300 + slot * 16
         _live_sims.append(self)
         self.in_port_base = in_port_base
         self.config_port = config_port
@@ -158,6 +161,7 @@ class Cm4Sim:
                 "--feedback-port-base", str(feedback_base),
                 "--simulator-feedback-format", "legacy",
                 "--config-port", str(config_port),
+                "--diag-port-base", str(self.diag_port_base),
                 "--feedback-relay-port-base", str(relay_port_base),
                 *(() if relay else ("--no-feedback-relay",)),  # 既定ではテストで multicast を出さない
                 *extra_args]
@@ -816,6 +820,120 @@ class Cm4SimSmokeTest(unittest.TestCase):
         # 出力ストリーム側の健全性: 落ちたぶん、出力に現れる目標の種類は送った数より少ない
         self.assertGreater(len(targets_a), 5, "出力に目標が現れていない（制御経路が動いていない）")
         self.assertLess(len(targets_a), 60, "ロスしているのに全コマンドが出力に現れている")
+
+    def test_config_v3_sequence_and_diag_packet(self):
+        """設定 v3、連番欠落、診断パケット (100B, 20Hz + 変化時) が specs どおりに動くこと。"""
+        sim = Cm4Sim(robot_ids="0,1")
+        group0 = "224.5.20.100"
+        group1 = "224.5.20.101"
+        mc0 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        mc0.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        mc0.bind((group0, sim.diag_port_base))
+        mc0.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                       socket.inet_aton(group0) + socket.inet_aton("127.0.0.1"))
+        mc0.settimeout(0.5)
+
+        mc1 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        mc1.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        mc1.bind((group1, sim.diag_port_base + 1))
+        mc1.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                       socket.inet_aton(group1) + socket.inet_aton("127.0.0.1"))
+        mc1.settimeout(0.5)
+        try:
+            # robot 0 宛てに v3 設定、全機宛てに範囲外 v3 設定を送る
+            sim.tx.sendto(build_config_packet_v3(3.5, 4.0, 0.02, robot_id=0,
+                                                 lateral_acceleration=2.4, path_deceleration=3.1, lookahead_distance=0.42),
+                          ("127.0.0.1", sim.config_port))
+            sim.tx.sendto(build_config_packet_v3(3.5, 4.0, 0.02, robot_id=0xFF,
+                                                 lateral_acceleration=0.01),
+                          ("127.0.0.1", sim.config_port))
+
+            # robot 0 に PATH_VALID + SEQUENCE_VALID を立てて連番 10 -> 13 (2 欠落) を送る
+            for seq in (10, 13):
+                cmd = bytearray(build_command(seq, target=(1.5, 0.0)))
+                cmd[FLAGS] |= (1 << PATH_VALID_BIT) | (1 << SEQUENCE_VALID_BIT)
+                cmd[38] = 0x2A  # path_header
+                struct.pack_into(">H", cmd, 61, seq)
+                sim.send_command(build_packet(0, bytes(cmd)))
+                sim.send_feedback(0, seq, 0.0, 0.0)
+                time.sleep(0.02)
+
+            time.sleep(0.08)
+            latest0 = None
+            while True:
+                mc0.settimeout(0.05)
+                try:
+                    data = mc0.recv(256)
+                    if len(data) == DIAG_PACKET_SIZE:
+                        latest0 = decode_diag_packet(data)
+                except socket.timeout:
+                    break
+
+            latest1 = None
+            while True:
+                mc1.settimeout(0.05)
+                try:
+                    data = mc1.recv(256)
+                    if len(data) == DIAG_PACKET_SIZE:
+                        latest1 = decode_diag_packet(data)
+                except socket.timeout:
+                    break
+
+            self.assertIsNotNone(latest0, "robot 0 の診断パケットを受信できない")
+            self.assertIsNotNone(latest1, "robot 1 の診断パケットを受信できない")
+            self.assertEqual(latest0["version"], 1)
+            self.assertEqual(latest0["control_mode"], MODE_POSITION_TARGET)
+            self.assertEqual(latest0["path_header"], 0x2A)
+            self.assertEqual(latest0["command_sequence"], 13)
+            self.assertEqual(latest0["command_lost_count"], 2)
+            self.assertEqual(latest0["config_accept_count"], 1)
+            self.assertEqual(latest0["config_reject_count"], 1)
+            self.assertEqual(latest1["config_accept_count"], 0)
+            self.assertEqual(latest1["config_reject_count"], 1)
+            self.assertTrue(latest0["flags"] & (1 << DIAG_FLAG_PATH_REJECTED))
+            self.assertAlmostEqual(latest0["lateral_acceleration"], 2.4, delta=1e-5)
+            self.assertAlmostEqual(latest0["path_deceleration"], 3.1, delta=1e-5)
+            self.assertAlmostEqual(latest0["lookahead_distance"], 0.42, delta=1e-5)
+        finally:
+            sim.close()
+            mc0.close()
+            mc1.close()
+
+    def test_flags_bit6_bit7_masked_in_output(self):
+        """simulator-cli 向け出力で FLAGS bit 6・7 と対応領域がクリアされること。"""
+        sim = Cm4Sim(robot_ids="0,1")
+        try:
+            cmd0 = bytearray(build_command(1, target=(1.0, 0.0)))
+            cmd0[FLAGS] |= (1 << PATH_VALID_BIT) | (1 << SEQUENCE_VALID_BIT)
+            cmd0[38] = 0x13
+            cmd0[60] = 0x77
+            struct.pack_into(">H", cmd0, 61, 99)
+
+            cmd1 = bytearray(64)
+            cmd1[1] = 2
+            cmd1[CONTROL_MODE] = 5
+            cmd1[FLAGS] = (1 << PATH_VALID_BIT) | (1 << SEQUENCE_VALID_BIT)
+            cmd1[38] = 0xAB
+            cmd1[39] = 0xCD
+            struct.pack_into(">H", cmd1, 61, 55)
+
+            for _ in range(15):
+                sim.send_command(build_packet(0, bytes(cmd0)))
+                sim.send_command(build_packet(1, bytes(cmd1)))
+                sim.send_feedback(0, 1, 0.0, 0.0)
+                time.sleep(0.02)
+
+            out = sim.recv_latest_output(timeout=0.5)
+            self.assertIsNotNone(out)
+            _, out0 = slot_of(out, 0)
+            _, out1 = slot_of(out, 1)
+            self.assertEqual(out0[FLAGS] & ((1 << PATH_VALID_BIT) | (1 << SEQUENCE_VALID_BIT)), 0)
+            self.assertEqual(out0[38:63], bytes(25))
+            self.assertEqual(out1[FLAGS] & ((1 << PATH_VALID_BIT) | (1 << SEQUENCE_VALID_BIT)), 0)
+            self.assertEqual(out1[38:40], bytes([0xAB, 0xCD]), "mode 5 の byte 38..39 は維持される")
+            self.assertEqual(out1[61:63], bytes(2))
+        finally:
+            sim.close()
 
 
 if __name__ == "__main__":

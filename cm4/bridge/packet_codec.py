@@ -53,12 +53,14 @@ TARGET_GLOBAL_POS_X_HIGH = 32
 TARGET_GLOBAL_POS_Y_HIGH = 34
 TERMINAL_VELOCITY_HIGH = 36
 
-# robot_packet.h の enum FlagAddress
+# robot_packet.h の enum FlagAddress + robot_command_ops.h の拡張フラグ
 IS_VISION_AVAILABLE_BIT = 0
 ENABLE_CHIP_BIT = 1
 STOP_EMERGENCY_BIT = 3
 STEER_INIT_BIT = 4
 PAD_POLAR_BIT = 5
+PATH_VALID_BIT = 6
+SEQUENCE_VALID_BIT = 7
 
 # robot_packet.h の enum ControlMode
 MODE_POLAR_VELOCITY = 3
@@ -95,9 +97,73 @@ def build_packet(command):
 # 設定も各機体のIP宛てへ送る。robot_idフィールドを指定して受信側で照合する。
 CONFIG_PACKET_SIZE = 28
 CONFIG_PACKET_VERSION = 2
+CONFIG_PACKET_SIZE_V3 = 40
+CONFIG_PACKET_VERSION_V3 = 3
 CONFIG_BROADCAST_ID = 0xFF
 CONFIG_PACKET_FORMAT = "<4sBBHfffff"
+CONFIG_PACKET_V3_FORMAT = "<4sBBHffffffff"
 
 
 def build_config_packet(kp, decel, tolerance, robot_id=CONFIG_BROADCAST_ID, ki=0.0, kd=0.0):
     return struct.pack(CONFIG_PACKET_FORMAT, b"OC4C", CONFIG_PACKET_VERSION, robot_id, 0, kp, decel, tolerance, ki, kd)
+
+
+def build_config_packet_v3(
+    kp,
+    decel,
+    tolerance,
+    robot_id=CONFIG_BROADCAST_ID,
+    ki=0.0,
+    kd=0.0,
+    lateral_acceleration=1.3,
+    path_deceleration=1.2,
+    lookahead_distance=0.3,
+):
+    return struct.pack(
+        CONFIG_PACKET_V3_FORMAT,
+        b"OC4C",
+        CONFIG_PACKET_VERSION_V3,
+        robot_id,
+        0,
+        kp,
+        decel,
+        tolerance,
+        ki,
+        kd,
+        lateral_acceleration,
+        path_deceleration,
+        lookahead_distance,
+    )
+
+
+# --- CM4 診断パケット (diag_packet.h) ---
+DIAG_PACKET_SIZE = 100
+DIAG_PACKET_VERSION = 1
+DIAG_PORT_BASE = 50300
+DIAG_PACKET_FORMAT = "<BBBBI4sBBBBHHHHHHHHHHffffffffffffffff"
+
+DIAG_FLAG_STOP_EMERGENCY_OUT = 0
+DIAG_FLAG_PATH_ACTIVE = 1
+DIAG_FLAG_PATH_REJECTED = 2
+DIAG_FLAG_FEEDFORWARD_REJECTED = 3
+DIAG_FLAG_CORNER_LIMITED = 4
+DIAG_FLAG_PASSTHROUGH = 5
+DIAG_FLAG_BUILD_DIRTY = 6
+
+
+def decode_diag_packet(data):
+    if len(data) != DIAG_PACKET_SIZE:
+        raise ValueError("診断パケットは100バイトが必要")
+    fields = struct.unpack(DIAG_PACKET_FORMAT, data)
+    keys = (
+        "version", "reason", "flags", "control_mode", "uptime_ms", "build_id",
+        "command_check_counter", "tx_check_counter", "feedback_check_counter", "path_header",
+        "command_sequence", "command_age_ms", "command_interval_max_ms", "feedback_age_ms",
+        "command_count", "command_lost_count", "command_discard_count", "feedback_discard_count",
+        "config_accept_count", "config_reject_count",
+        "output_velocity_r", "output_velocity_theta",
+        "position_x", "position_y", "target_x", "target_y", "target_speed", "path_remaining",
+        "position_gain", "integral_gain", "derivative_gain", "deceleration", "position_tolerance",
+        "lateral_acceleration", "path_deceleration", "lookahead_distance",
+    )
+    return dict(zip(keys, fields))

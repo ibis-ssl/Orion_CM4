@@ -23,9 +23,21 @@
 #define ORION_CM4__BRIDGE__ROBOT_COMMAND_OPS_H_
 
 #include <stdint.h>
+#include <string.h>
 
 #include "position_controller.h"
 #include "robot_packet.h"
+
+// 制御パケット拡張 (specs/common/control_packet.md, motion_control_packets.md)。
+// 4 者一致の robot_packet.h には足さず、ブリッジ層の操作として閉じる。
+constexpr uint8_t kFlagPathValidBit = 6;
+constexpr uint8_t kFlagSequenceValidBit = 7;
+constexpr int kPathHeaderOffset = 38;
+constexpr int kPathDataEndOffset = 61;  // byte 38..60 が経路領域 (23 バイト)
+constexpr int kTxSequenceOffset = 61;   // byte 61..62 が TX_SEQUENCE (uint16 big endian)
+constexpr int kCommandReservedOffset = 63;
+constexpr uint16_t kSequenceForwardWindow = 1000;
+constexpr uint16_t kSequenceBackwardThreshold = 64536;  // 65536 - 1000
 
 // 2 バイト固定小数をオフセット指定で書く。
 inline void writeTwoByte(uint8_t * cmd, int offset, float value, float range)
@@ -93,6 +105,61 @@ inline void fillCommandFields(orion::PositionControllerInput * in, const RobotCo
   in->stop_emergency = cmd.stop_emergency;
   in->vision_available = cmd.is_vision_available;
   in->elapsed_time_ms_since_last_vision = cmd.elapsed_time_ms_since_last_vision;
+}
+
+// 機体ごとの送信連番 (TX_SEQUENCE) を追跡し、欠落数を数える。
+struct SequenceTracker
+{
+  bool has_base = false;
+  uint16_t last_seq = 0;
+  uint16_t last_valid_seq = 0;
+  uint16_t lost_count = 0;
+};
+
+// 長さと CHECK_COUNTER の検査を通ったデータグラムに対し、全ゼロ判定より前に呼ぶ。
+inline void updateSequenceTracker(SequenceTracker * tracker, const uint8_t * cmd)
+{
+  const bool seq_valid = (cmd[FLAGS] & (1u << kFlagSequenceValidBit)) != 0;
+  if (!seq_valid) {
+    tracker->has_base = false;
+    tracker->last_valid_seq = 0;
+    return;
+  }
+
+  const uint16_t seq = convertTwoByteToUInt16(cmd[kTxSequenceOffset], cmd[kTxSequenceOffset + 1]);
+  tracker->last_valid_seq = seq;
+  if (!tracker->has_base) {
+    tracker->last_seq = seq;
+    tracker->has_base = true;
+    return;
+  }
+
+  const uint16_t diff = static_cast<uint16_t>(seq - tracker->last_seq);
+  if (diff >= 1 && diff <= kSequenceForwardWindow) {
+    tracker->lost_count = static_cast<uint16_t>(tracker->lost_count + (diff - 1));
+    tracker->last_seq = seq;
+  } else if (diff == 0 || diff >= kSequenceBackwardThreshold) {
+    // 重複または 1000 個以内の順序入れ替わり。数えず、基準も変えない。
+  } else {
+    // crane 再起動とみなして基準を取り直す。数えない。
+    tracker->last_seq = seq;
+  }
+}
+
+// Main / simulator-cli へ渡す前に FLAGS bit 6・7 と対応領域をクリアする。
+// mode 4 で PATH_VALID=1 のときだけ経路領域 (38..60) をゼロにし、他モードの値を消さない。
+inline void sanitizeOutgoingCommand(uint8_t * tx_cmd, uint8_t rx_control_mode, uint8_t rx_flags)
+{
+  const uint8_t mask = static_cast<uint8_t>((1u << kFlagPathValidBit) | (1u << kFlagSequenceValidBit));
+  tx_cmd[FLAGS] = static_cast<uint8_t>(tx_cmd[FLAGS] & static_cast<uint8_t>(~mask));
+  if (rx_control_mode == POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE &&
+      (rx_flags & (1u << kFlagPathValidBit)) != 0) {
+    memset(&tx_cmd[kPathHeaderOffset], 0, static_cast<size_t>(kPathDataEndOffset - kPathHeaderOffset));
+  }
+  if ((rx_flags & (1u << kFlagSequenceValidBit)) != 0) {
+    tx_cmd[kTxSequenceOffset] = 0;
+    tx_cmd[kTxSequenceOffset + 1] = 0;
+  }
 }
 
 #endif  // ORION_CM4__BRIDGE__ROBOT_COMMAND_OPS_H_
