@@ -89,7 +89,7 @@ uv run cam-viewer --machine-no 10
 
 ## 生フィードバック用デバッグツール
 
-以下のCLIとQtビューアはOrionMainと4WS Mainの128バイト生フィードバックを扱います。Mainが付けた[共通仕様の同期値](../specs/common/feedback_packet.md#ヘッダ)で機体を自動判別し、両機種とも共通のデコーダを使います。CRC不一致は診断値として表示し、未知の同期値・指定種別との不一致・不正な操舵角符号はdecode errorとして扱います。必要なら`--machine-type orion`または`--machine-type 4ws`で受信する種別を指定できます。共通状態の設計は[specsの提案](../specs/proposals/cm4_status_packet.md)を参照してください。4WSの未取得の操舵角は軸ごとに無効とし、ほかの項目は表示します。
+以下のCLIとQtビューアはOrionMainと4WS Mainの128バイト生フィードバックを扱います。Mainが付けた[共通仕様の同期値](../specs/common/feedback_packet.md#ヘッダ)で機体を自動判別し、両機種とも共通のデコーダを使います。CRC不一致は診断値として表示し、未知の同期値・指定種別との不一致・不正な操舵角符号はdecode errorとして扱います。必要なら`--machine-type orion`または`--machine-type 4ws`で受信する種別を指定できます。共通状態の設計は[共通仕様](../specs/common/cm4_status_packet.md)を参照してください。4WSの未取得の操舵角は軸ごとに無効とし、ほかの項目は表示します。
 
 ### `robot-feedback-receiver`
 
