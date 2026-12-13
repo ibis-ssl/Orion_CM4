@@ -38,15 +38,24 @@ from packet_codec import (  # noqa: E402
     MODE_POSITION_TARGET, PACKET_SIZE, SLOT_SIZE, SLOTS, STOP_EMERGENCY_BIT,
     TARGET_GLOBAL_POS_X_HIGH, TARGET_GLOBAL_POS_Y_HIGH, TARGET_GLOBAL_THETA_HIGH,
     TERMINAL_VELOCITY_HIGH, VISION_GLOBAL_THETA_HIGH, VISION_GLOBAL_X_HIGH, VISION_GLOBAL_Y_HIGH,
-    build_config_packet, build_packet, decode_two_byte, encode_two_byte, feedback_crc8)
+    build_config_packet, decode_two_byte, encode_two_byte)
 
-# 既定 (12400+id / 12346 / 50100) から離す
+
+def build_packet(robot_id, command):
+    """テスト用: 送り先の機体と指令 64 B を [robot_id][指令] にまとめる。
+
+    実際のワイヤ形式（先頭 CHECK_COUNTER、機体は受信ポートで識別）への変換は
+    Cm4Sim.send_command が行う。
+    """
+    return bytes([robot_id]) + bytes(command)
+
+# 既定 (12345 / 12346 / 50100) から離す
 # ポートはテストごとにずらし、さらにプロセスごとにもずらす。
 # 全テストで同じポートを使うと、前のテストの cm4_sim がまだ終了しきっていない
 # ときに bind が EADDRINUSE で失敗し（crane 入力ソケットには意図的に
 # SO_REUSEADDR を付けていない）、「起動したつもりで何も返ってこない」形で
 # 散発的に落ちる。落ちたテストが残したプロセスが次の実行まで生き残る例もあった。
-PORT_BASE = 18000 + (os.getpid() % 100) * 256
+PORT_BASE = 20000 + (os.getpid() % 60) * 256
 FEEDBACK_BASE = 40000 + (os.getpid() % 90) * 256
 _port_slot = itertools.count()
 
@@ -86,12 +95,14 @@ def build_command(counter, target=(1.0, 0.0), vision=(0.0, 0.0), mode=MODE_POSIT
 def build_feedback(robot_id, counter, x, y):
     """simulator-cli の ibisBuildFeedbackPacket と同じバイト配置。
 
-    byte 2 はCRC-8/ATM、byte 14 は tx_cycle_count、byte 60..63 は 0 である。
+    framework PR #4 (2026-09-13 マージ) で実機フォーマットに揃ったので、
+    byte 2 は定数 10、byte 14 は tx_cycle_count、byte 60..63 は 0 である。
     robot_id は宛先ポートの選択にだけ使い、パケットには載らない。
-    cm4_sim が読むのは byte 112..119 の位置だけなので制御には影響しない。
+    明示的に legacy 入力を選んだ cm4_sim は byte 44..51 を位置として読む。
     """
     d = bytearray(FEEDBACK_SIZE)
     d[0], d[1] = FEEDBACK_SYNC
+    d[2] = 10                            # 定数。チェックサムではない
     d[3] = counter & 0xFF                # 実機は指令の check_counter の反射、sim は自走
     struct.pack_into("<f", d, 4, 0.0)    # imu_yaw_deg [deg] (制御では使わない)
     d[14] = counter & 0xFF               # tx_cycle_count
@@ -99,7 +110,6 @@ def build_feedback(robot_id, counter, x, y):
     struct.pack_into("<f", d, FEEDBACK_POS_Y_OFFSET, y)
     struct.pack_into("<f", d, 52, 0.0)   # 速度
     struct.pack_into("<f", d, 56, 0.0)
-    d[2] = feedback_crc8(d)
     return bytes(d)
 
 
@@ -146,6 +156,7 @@ class Cm4Sim:
                 "--in-port-base", str(in_port_base),
                 "--out-addr", "127.0.0.1", "--out-port", str(out_port),
                 "--feedback-port-base", str(feedback_base),
+                "--simulator-feedback-format", "legacy",
                 "--config-port", str(config_port),
                 "--feedback-relay-port-base", str(relay_port_base),
                 *(() if relay else ("--no-feedback-relay",)),  # 既定ではテストで multicast を出さない
@@ -177,8 +188,13 @@ class Cm4Sim:
                 continue
         raise RuntimeError(f"cm4_sim.out が {deadline_s}s 以内に出力を始めませんでした")
 
-    def send_command(self, packet, robot_id=0):
-        self.tx.sendto(packet, ("127.0.0.1", self.in_port_base + robot_id))
+    def send_command(self, packet):
+        robot_id = packet[0] if len(packet) > 0 else 0
+        payload = packet
+        if len(packet) == SLOT_SIZE:
+            # 新形式は受信ポート番号で機体を識別し、先頭バイトに CHECK_COUNTER を置く。
+            payload = bytes([packet[1 + CHECK_COUNTER]]) + packet[1:]
+        self.tx.sendto(payload, ("127.0.0.1", self.in_port_base + robot_id))
 
     def send_config(self, kp, decel, tolerance, robot_id=0xFF, ki=0.0, kd=0.0):
         self.tx.sendto(build_config_packet(kp, decel, tolerance, robot_id, ki, kd), ("127.0.0.1", self.config_port))
@@ -263,14 +279,14 @@ class Cm4SimSmokeTest(unittest.TestCase):
         try:
             # cm4_sim は起動直後から制御周期ごとに送り続けるので、最初の数個は
             # crane コマンド未受信の空スロット。まず 1 つ流し込んで排水する。
-            sim.send_command(build_packet(build_command(1, target=(1.0, 0.0))))
+            sim.send_command(build_packet(0, build_command(1, target=(1.0, 0.0))))
             sim.send_feedback(0, 1, 0.0, 0.0)
             time.sleep(0.1)
             sim.drain_output()
 
             counters = []
             for i in range(2, 32):
-                sim.send_command(build_packet(build_command(i, target=(1.0, 0.0))))
+                sim.send_command(build_packet(0, build_command(i, target=(1.0, 0.0))))
                 sim.send_feedback(0, i, 0.0, 0.0)
                 time.sleep(0.03)
                 out = sim.recv_latest_output()
@@ -292,13 +308,13 @@ class Cm4SimSmokeTest(unittest.TestCase):
         sim = Cm4Sim(robot_ids="0,3")
         try:
             for i in range(1, 6):
-                sim.send_command(build_packet(build_command(i)))
-                sim.send_command(build_packet(build_command(i)), robot_id=3)
+                sim.send_command(build_packet(0, build_command(i)))
+                sim.send_command(build_packet(3, build_command(i)))
                 sim.send_feedback(0, i, 0.0, 0.0)
                 sim.send_feedback(3, i, 0.0, 0.0)
                 time.sleep(0.02)
             sim.drain_output()
-            sim.send_command(build_packet(build_command(50)))
+            sim.send_command(build_packet(0, build_command(50)))
             time.sleep(0.05)
             out = sim.recv_latest_output()
             self.assertIsNotNone(out)
@@ -315,15 +331,16 @@ class Cm4SimSmokeTest(unittest.TestCase):
             sim.close()
 
     def test_input_requires_one_robot_command(self):
-        """長さ違い・カウンタ不一致・担当外ポートの指令は採用しない。"""
+        """入力は65バイト固定で、715バイトやCHECK_COUNTER不一致を採用しない。"""
         sim = Cm4Sim(robot_ids="0")
         try:
             sim.send_command(bytes(PACKET_SIZE))
             sim.send_command(bytes(66))
-            malformed_counter = bytearray(build_packet(build_command(1)))
-            malformed_counter[0] ^= 1
-            sim.send_command(malformed_counter)
-            sim.send_command(build_packet(build_command(1)), robot_id=1)
+            sim.send_command(build_packet(1, build_command(1)))
+            # 先頭バイトが CHECK_COUNTER と一致しないデータグラムは捨てる。
+            bad_header = bytearray(build_packet(0, build_command(5)))
+            bad_header[0] = 6
+            sim.tx.sendto(bytes(bad_header), ("127.0.0.1", sim.in_port_base + 0))
             time.sleep(0.05)
             out = sim.recv_latest_output()
             self.assertIsNotNone(out)
@@ -344,7 +361,7 @@ class Cm4SimSmokeTest(unittest.TestCase):
             fb_x, fb_y = 1.25, -0.75
             crane_vision = (-2.0, 2.0)  # わざと feedback と離す
             for i in range(1, 20):
-                sim.send_command(build_packet(build_command(i, target=(2.0, 0.0), vision=crane_vision)))
+                sim.send_command(build_packet(0, build_command(i, target=(2.0, 0.0), vision=crane_vision)))
                 sim.send_feedback(0, i, fb_x, fb_y)
                 time.sleep(0.01)
             sim.drain_output()
@@ -364,11 +381,11 @@ class Cm4SimSmokeTest(unittest.TestCase):
         ゲインの変化がそのまま r に出る領域を選んである。
         """
         for i in range(first_counter, first_counter + 12):
-            sim.send_command(build_packet(build_command(i, target=(target_x, 0.0))))
+            sim.send_command(build_packet(0, build_command(i, target=(target_x, 0.0))))
             sim.send_feedback(0, i, 0.0, 0.0)
             time.sleep(0.01)
         sim.drain_output()
-        sim.send_command(build_packet(build_command(first_counter + 20, target=(target_x, 0.0))))
+        sim.send_command(build_packet(0, build_command(first_counter + 20, target=(target_x, 0.0))))
         sim.send_feedback(0, first_counter + 20, 0.0, 0.0)
         time.sleep(0.05)
         out = sim.recv_latest_output()
@@ -454,7 +471,7 @@ class Cm4SimSmokeTest(unittest.TestCase):
             # 見てしまう。最新を見る recv_latest_output を使う。
             moving = False
             for i in range(1, 40):
-                sim.send_command(build_packet(build_command(i, target=(2.0, 0.0))))
+                sim.send_command(build_packet(0, build_command(i, target=(2.0, 0.0))))
                 sim.send_feedback(0, i, 0.0, 0.0)
                 time.sleep(0.02)
                 out = sim.recv_latest_output(timeout=0.5)
@@ -491,7 +508,7 @@ class Cm4SimSmokeTest(unittest.TestCase):
             deadline = time.time() + 0.8
             counter = 1
             while time.time() < deadline:
-                sim.send_command(build_packet(build_command(counter, target=(2.0, 0.0))))
+                sim.send_command(build_packet(0, build_command(counter, target=(2.0, 0.0))))
                 counter += 1
                 time.sleep(0.01)
             sim.drain_output()
@@ -534,8 +551,8 @@ class Cm4SimSmokeTest(unittest.TestCase):
                     got = data
                     break
             self.assertIsNotNone(got, "multicast 再配信を受信できない")
-            self.assertAlmostEqual(struct.unpack_from("<f", got, FEEDBACK_POS_X_OFFSET)[0], 0.5, delta=1e-6)
-            self.assertAlmostEqual(struct.unpack_from("<f", got, FEEDBACK_POS_Y_OFFSET)[0], -0.25, delta=1e-6)
+            self.assertAlmostEqual(struct.unpack_from("<f", got, 112)[0], 0.5, delta=1e-6)
+            self.assertAlmostEqual(struct.unpack_from("<f", got, 116)[0], -0.25, delta=1e-6)
         finally:
             sim.close()
             mc.close()
@@ -560,7 +577,7 @@ class Cm4SimSmokeTest(unittest.TestCase):
 
             got = None
             for _ in range(40):
-                sim.send_command(build_packet(command))
+                sim.send_command(build_packet(0, command))
                 sim.send_feedback(0, 1, 4.3, -2.8)
                 time.sleep(0.02)
                 out = sim.recv_latest_output(timeout=0.5)
@@ -590,7 +607,7 @@ class Cm4SimSmokeTest(unittest.TestCase):
             command = bytes(command)
             got = None
             for _ in range(40):
-                sim.send_command(build_packet(command))
+                sim.send_command(build_packet(0, command))
                 sim.send_feedback(0, 1, 0.0, 0.0)
                 time.sleep(0.02)
                 out = sim.recv_latest_output(timeout=0.5)
@@ -618,7 +635,7 @@ class Cm4SimSmokeTest(unittest.TestCase):
             command = build_command(1, target=(3.0, 0.0), linear_velocity_limit=2.0, vision_available=False)
             got = None
             for _ in range(40):
-                sim.send_command(build_packet(command))
+                sim.send_command(build_packet(0, command))
                 sim.send_feedback(0, 1, 0.0, 0.0)
                 time.sleep(0.02)
                 out = sim.recv_latest_output(timeout=0.5)
@@ -649,7 +666,7 @@ class Cm4SimSmokeTest(unittest.TestCase):
                                     vision_available=True, elapsed_ms_since_last_vision=65535)
             got = None
             for _ in range(40):
-                sim.send_command(build_packet(command))
+                sim.send_command(build_packet(0, command))
                 sim.send_feedback(0, 1, 0.0, 0.0)
                 time.sleep(0.02)
                 out = sim.recv_latest_output(timeout=0.5)
@@ -679,7 +696,7 @@ class Cm4SimSmokeTest(unittest.TestCase):
                                     terminal_velocity_xy=(1.25, -0.5), target=(9.0, 9.0))
             got = None
             for _ in range(40):
-                sim.send_command(build_packet(command))
+                sim.send_command(build_packet(0, command))
                 sim.send_feedback(0, 1, 0.0, 0.0)
                 time.sleep(0.02)
                 out = sim.recv_latest_output(timeout=0.5)
@@ -714,7 +731,7 @@ class Cm4SimSmokeTest(unittest.TestCase):
             command = build_command(7, mode=MODE_POLAR_VELOCITY, terminal_velocity_xy=(1.25, 0.0),
                                     kick_power=200, dribble_power=100, enable_chip=True)
             for _ in range(20):
-                sim.send_command(build_packet(command))
+                sim.send_command(build_packet(0, command))
                 sim.send_feedback(0, 1, 0.0, 0.0)
                 time.sleep(0.02)
             time.sleep(0.4)  # crane を止める
@@ -748,7 +765,7 @@ class Cm4SimSmokeTest(unittest.TestCase):
         try:
             for i in range(1, packets + 1):
                 target_x = 0.05 * i  # コマンドごとに一意な目印
-                sim.send_command(build_packet(build_command(i, target=(target_x, 0.0))))
+                sim.send_command(build_packet(0, build_command(i, target=(target_x, 0.0))))
                 sim.send_feedback(0, i, 0.0, 0.0)
                 time.sleep(0.02)
                 sim.out_rx.settimeout(0.005)
