@@ -1,5 +1,5 @@
 # 動作環境
-- Raspberry Pi CM4（BCM2711、クアッドコア ARM Cortex-A72）で動作する。
+- OrionはRaspberry Pi CM4（BCM2711、クアッドコア ARM Cortex-A72）、AtlasはRadxa ZEROで動作する。`cm4/`は共通ソースとし、構成は`cm4/deploy/profiles/`で管理する。CubieA7Zは実機確認まで配備対象外。
 
 # 開発
 - 趣味開発の少人数チーム（2～3人）を前提に、変更に必要な最小限の手順を使う。詳細は `doc/development.md` を参照する。

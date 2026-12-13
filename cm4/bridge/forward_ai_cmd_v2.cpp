@@ -741,7 +741,8 @@ int main(int argc, char * argv[])
     // mode 4 を G474 へ流してはならない。G474 は mode 4 を解釈できず、
     // CONTROL_MODE_ARGS を union として mode 3 の (r, theta) に読み違える。
     const uint8_t rx_control_mode = (uint8_t)latest_cmd[CONTROL_MODE];
-    const bool position_control_active = has_command && !passthrough_forced && rx_control_mode == POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE;
+    const bool position_control_active = !atlas && has_command && !passthrough_forced &&
+                                         rx_control_mode == POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE;
 
     orion::PositionControllerOutput control_out;
     if (position_control_active) {

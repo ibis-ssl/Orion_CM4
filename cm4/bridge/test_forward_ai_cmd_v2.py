@@ -237,6 +237,22 @@ class ForwardAiCmdV2Test(unittest.TestCase):
         time.sleep(.1)
         self.assertTrue(bridge.frames()[-1][FLAGS] & 8)
 
+    def test_atlas_mismatch_stops_manual(self):
+        bridge = self.start(12750, extra_args=["--machine", "atlas"])
+        feedback = bytearray(build_feedback(1, 2))
+        bridge.tx.sendto(feedback, ("127.0.0.1", bridge.feedback_port))
+        time.sleep(.04)
+        bridge.send_command(build_command(1, POLAR_VELOCITY_TARGET_MODE, flags=0x20))
+        time.sleep(.08)
+        self.assertEqual(bridge.frames()[-1][FLAGS] & 0x38, 8)
+        feedback[1] = 0xEB
+        bridge.tx.sendto(feedback, ("127.0.0.1", bridge.feedback_port))
+        time.sleep(.04)
+        cmd = build_command(2, POLAR_VELOCITY_TARGET_MODE, flags=0x20)
+        bridge.send_command(cmd)
+        time.sleep(.08)
+        self.assert_passthrough(bridge.frames()[-1], cmd)
+
     def test_orion_stops_atlas_requests(self):
         bridge = self.start(12740)
         bridge.send_command(build_command(1, POLAR_VELOCITY_TARGET_MODE, flags=0x10))

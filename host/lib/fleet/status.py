@@ -8,7 +8,7 @@ from host.lib.fleet.deploy import check_device, service_state, read_deployed_com
 
 
 def _fetch_one(host, password=None):
-    state = fetch_status(host.ip, host.control_port)['state'] if host.profile == 'orion-cm4' else 'Offline'
+    state = "Offline"
     commit = None
     try:
         client = ssh.connect(host, allow_unknown_host=False, timeout=5.0, password=password)
@@ -20,6 +20,8 @@ def _fetch_one(host, password=None):
     except ValueError:
         state = 'Unregistered/Mismatch'
     except Exception:
+        if host.profile == "orion-cm4":
+            state = fetch_status(host.ip, host.control_port)["state"]
         commit = None
 
     return {

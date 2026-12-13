@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # このスクリプトは SBC 側の初期セットアップを担当する。
-# 依存パッケージ導入、Python editable install、C++ ブリッジのビルド、
+# 依存パッケージ導入、C++ ブリッジのビルド、
 # カメラサーバーの PyInstaller ビルド、systemd 登録をまとめて行う。
 set -euo pipefail
 
 CM4_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_DIR="$(cd "${CM4_DIR}/.." && pwd)"
 CAMERA_DIR="${CM4_DIR}/camera"
 
 APT_PACKAGES=(
@@ -19,6 +18,7 @@ APT_PACKAGES=(
   bc
   python3
   python3-dev
+  python3-tk
   python3-pip
 )
 
@@ -70,7 +70,7 @@ install_kernel_headers() {
 
 install_python_packages() {
   log "Python 依存を導入します"
-  python3 -m pip install --user --break-system-packages -e "${REPO_DIR}"
+  python3 -m pip install --user --break-system-packages fastapi uvicorn flask numpy opencv-python
 }
 
 build_cpp_binaries() {

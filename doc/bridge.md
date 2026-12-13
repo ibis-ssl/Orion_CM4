@@ -16,6 +16,7 @@
 
 | オプション | 用途・既定値 |
 |---|---|
+| `--machine` | `orion`（既定）または`atlas`。登録した構成に合わせる |
 | `--serial-port` | UARTデバイス、`/dev/serial0` |
 | `-s` | baudrate、`1000000` |
 | `--ai-cmd-port` | AI指令の受信、`12345` |
@@ -30,8 +31,10 @@
 
 ### 制御経路
 
-- mode 4：共有の`position_controller`へデコード済みの入力を渡し、mode 3を生成する。
+- Orionのmode 4：共有の`position_controller`へデコード済みの入力を渡し、mode 3を生成する。
 - それ以外、または`--passthrough`指定時：位置制御せず、受信した指令のカウンタ変化を送信のきっかけにする。これは未実装mode 5～8の動作保証ではない。
+
+構成と有効な帰還の機種が一致しない間、Atlasのmode 4、OrionへのAtlas専用フラグ付き指令は、送信時に速度ゼロ・停止付きのmode 3へ変換する。Atlasは位置制御に帰還を使用しない。
 
 4WSの[操舵初期校正](../specs/common/control_packet.md#atlasの操舵初期校正)はMode 3の素通し経路を使う。[極座標手動操作](../specs/common/control_packet.md#atlasの極座標手動操作)も同じ経路を使う。位置制御からMode 3を生成するときは校正要求と手動許可をクリアする。
 

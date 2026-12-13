@@ -1,6 +1,4 @@
-# このファイルは machine_no <-> IP の変換規則を一元管理する。
-# 既存の host/lib/cm4_control_client.py, host/lib/cm4_camera_client.py,
-# host/robot-manager/server.py に散在していた "192.168.20.100+N" 規則の正本。
+# 共通仕様に従ってSBCの台帳、機体番号、IP、配備可能な構成を照合する。
 import json
 import os
 import re

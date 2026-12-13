@@ -1,6 +1,6 @@
 # Orion_CM4
 
-Orion 用 CM4 制御、カメラ配信、ホスト側監視ツール一式です。
+Orion（Raspberry Pi CM4）とAtlas（Radxa ZERO）のSBC共通ブリッジ、カメラ、ホストツールを管理します。CubieA7Zの構成は無効です。
 
 ## ディレクトリ構成
 
@@ -10,8 +10,8 @@ Orion 用 CM4 制御、カメラ配信、ホスト側監視ツール一式です
   - ホスト PC 上で実行する Python CLI / Qt GUI です。
   - 実行アプリケーションは `host/apps/`、共通ライブラリは `host/lib/` に置きます。
 - `cm4/`
-  - Raspberry Pi CM4 上で実行するコードとセットアップ資材です。
-  - `lancher.py`, `setup.sh`, `control_server.service`, `bridge/`, `camera/`
+  - 両機種のSBCで実行するコードとセットアップ資材です。
+  - `lancher.py`, `setup.sh`, `deploy/`, `bridge/`, `camera/`
 - `host/robot-manager/`
   - 複数台の CM4 を操作する Web 管理 UI です。
 - `doc/`
@@ -25,19 +25,9 @@ Orion 用 CM4 制御、カメラ配信、ホスト側監視ツール一式です
 git submodule update --init specs
 ```
 
-## CM4 側
+## SBC側
 
-CM4 側のセットアップ:
-
-```bash
-cd /home/ibis/Orion_CM4
-chmod +x cm4/setup.sh
-./cm4/setup.sh
-```
-
-`cm4/setup.sh` は C++ ブリッジを `cm4/bin/` にビルドし、カメラサーバーを `cm4/camera/dist/` にビルドし、`cm4/control_server.service` を systemd に登録します。
-
-`cm4/lancher.py` は `:8000` の FastAPI サーバーとして動き、`/start`, `/stop`, `/status` を提供します。
+[構成別セットアップ](SETUP.md)で機体番号と構成を登録します。Orionは制御APIからブリッジとカメラを起動し、Atlas ZEROはsystemdでブリッジのみを起動します。[フリート管理](doc/fleet.md)では台帳と実機の構成を照合します。
 
 ## ホスト側
 

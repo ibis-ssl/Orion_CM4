@@ -1,83 +1,53 @@
-# CM4 セットアップ
+# SBCのセットアップ
 
-この手順は Raspberry Pi CM4 上で実行します。作業ディレクトリは `/home/ibis/Orion_CM4` を前提にしています。
+同一LANの機体には[共通仕様の機体番号](specs/common/system_overview.md#機体番号とネットワーク)を重複なく割り当てます。SBC交換で番号を引き継ぐ場合は旧機を先に切り離します。
 
-## 事前準備
+| 構成名 | SBC | NIC・UARTの既定値 | 起動方式 |
+|---|---|---|---|
+| `orion-cm4` | Raspberry Pi Compute Module 4 | `wlan0`・`/dev/serial0` | 制御APIから両ブリッジとカメラを起動 |
+| `atlas-zero` | Radxa ZERO | `orionwifi`・`/dev/ttyAML1` | systemdから両ブリッジを直接起動 |
+| `atlas-cubie-a7z` | CubieA7Z | 未設定 | 実機未確認のため登録・配備不可 |
 
-次の項目は環境ごとに値や操作が変わるため、`cm4/setup.sh` には入れていません。
+## 初期導入
 
-- Raspberry Pi OS 64bit の導入
-- ユーザー `ibis` の作成
-- `wlan0` の固定 IP 設定
-- CM4 側の `~/.ssh/authorized_keys` への公開鍵配置
-- 必要に応じた Wi-Fi ドライバ設定
+Linuxの一般ユーザーで作業します。OS、固定IPv4、UARTの有効化、ログインユーザーのUARTアクセス権、Python 3、iproute2、sudoとSSHを準備します。ZEROはJ13接続のUART_AO_Bを使用します。UARTコンソールやほかの読み取りプロセスと共有しないでください。fleetの設置先は `/home/<ユーザー>/Orion_CM4` です。
 
-## セットアップ実行
-
-```bash
-cd /home/ibis/Orion_CM4
-chmod +x cm4/setup.sh
-./cm4/setup.sh
-```
-
-`sudo ./cm4/setup.sh` では実行しないでください。Python 依存を実行ユーザーの環境へ入れるため、必要な `sudo` はスクリプト内で個別に実行します。
-
-`cm4/setup.sh` は次を実行します。
-
-- APT パッケージ導入
-- Python 依存導入
-- `cm4/bridge/forward_robot_feedback.cpp` と `cm4/bridge/forward_ai_cmd_v2.cpp` のビルド
-- `cm4/bin/robot_feedback.out` と `cm4/bin/ai_cmd_v2.out` の生成
-- `cm4/camera/cam_server_v3.py` の PyInstaller ビルド
-- `cm4/control_server.service` の配置、有効化、再起動
-
-## オプション
-
-APT upgrade を省略したい場合:
+機体を停止してから、**その機体に該当する行だけ**を実行します。以下はOrion 1番機とAtlas 0番機の例です。初期導入にはAPT接続が必要です。
 
 ```bash
-SKIP_APT_UPGRADE=1 ./cm4/setup.sh
+cd ~/Orion_CM4
+bash cm4/setup.sh orion-cm4 1
+# または
+bash cm4/setup.sh atlas-zero 0
 ```
 
-カーネルヘッダ導入を省略したい場合:
+初回に `/etc/ibis-robot/device.json` を登録し、機体番号、SBCのモデル、UART、NICのIPv4を照合します。通常更新ではこのファイルを変更しません。既存の設定は引数で上書きできません。配線差がある場合は管理者が以下の形式でファイルを事前に配置し、`check` を実行してください。`serial` と `interface` は省略できます。
+
+```json
+{"profile":"atlas-zero","machine_no":0,"serial":"/dev/ttyAML1","interface":"orionwifi"}
+```
 
 ```bash
-SKIP_KERNEL_HEADERS=1 ./cm4/setup.sh
+python3 cm4/deploy/device.py check
 ```
 
-既存の `cm4/camera/dist/cam_server_v3` を使い、カメラサーバーの再ビルドを省略したい場合:
+既設機で依存とカメラを導入済みの場合は、新しいソースを配置し、初回だけ `sudo python3 cm4/deploy/device.py register orion-cm4 1` のように登録してから `bash cm4/update.sh` を実行できます。構成を変更するときは旧サービスを停止・無効化し、実機設定を照合してから該当する構成のセットアップを行います。
+
+## 起動と確認
+
+- Orionでは `control_server.service` がHTTP APIを提供します。通常はAPI待機に戻り、ホストから起動します。初期導入時に限り `SKIP_APT_UPGRADE=1`、`SKIP_KERNEL_HEADERS=1`、既存のカメラ実行ファイルがある場合の `SKIP_CAMERA_BUILD=1` を指定できます。
+- ZEROでは `orion-bridge.target` が `orion-command.service` と `orion-feedback.service` を起動します。HTTP APIとカメラは起動しません。ホストGUI用Python依存、カーネルヘッダ、PyInstallerの導入は不要です。Orion用MCU更新ツールを適用しないでください。
+- [ひな型](cm4/deploy/systemd/)に設置先とユーザーを反映します。機種別の動作は[ブリッジ](doc/bridge.md)、一括更新は[フリート管理](doc/fleet.md)を参照してください。
 
 ```bash
-SKIP_CAMERA_BUILD=1 ./cm4/setup.sh
+# Orion
+systemctl status control_server.service
+# Atlas ZERO
+systemctl status orion-bridge.target orion-command.service orion-feedback.service
+journalctl -u orion-feedback.service -u orion-command.service -n 30
 ```
 
-## systemd
-
-サービス状態確認:
-
-```bash
-sudo systemctl status control_server.service
-```
-
-ログ確認:
-
-```bash
-journalctl -u control_server.service -f
-```
-
-`cm4/control_server.service` は `/home/ibis/Orion_CM4/cm4/lancher.py` を起動します。
-
-## 2台目以降・以後の更新
-
-各CM4で初期セットアップを一度実行した後のコード更新は、ホストPCから`cm4-fleet`で一括デプロイできます。`bootstrap`はSSH鍵を配布する処理であり、`deploy`はAPT・Python依存の導入を代替しません。詳細は [フリート管理](doc/fleet.md) を参照してください。
-
-```powershell
-uv sync --extra fleet
-uv run cm4-fleet bootstrap --all
-uv run cm4-fleet deploy --all
-```
-
-## HSV 設定
+## HSV 設定（Orion）
 
 カメラサーバーの HSV 設定は、`cm4/lancher.py` 経由で起動した場合に `cm4/runtime/cam_server_v3_hsv.json` に保存されます。
 
@@ -92,12 +62,12 @@ uv run cm4-fleet deploy --all
 ```bash
 ./cm4/build.sh                          # ビルド + テスト一式
 ./cm4/build.sh --no-tests               # ビルドのみ（全 5 本）
+./cm4/build.sh --no-tests --targets=bridge # 実機の2本だけ
 ./cm4/build.sh --no-tests --targets=sim # cm4_sim.out に必要なものだけ（Docker 用）
 ```
 
 `cm4/update.sh`（`cm4-fleet deploy` 経由）は `--no-tests` で呼びます。デプロイ中の
-実機で UDP を bind するテストプロセスを立てないためです。初期セットアップの
-`cm4/setup.sh` はテストまで実行します。
+実機で UDP を bind するテストプロセスを立てないためです。Orionの初期導入ではテストも実行します。ZEROでは実機用ブリッジだけをビルドします。
 
 テスト一式は実機 UART も STM32 も使わないので、ホスト PC でそのまま走ります。
 
@@ -121,7 +91,8 @@ uv run cm4-fleet deploy --all
   （既定 `12345` / `8890`。ホスト PC でのテスト用）。
 - `--robot-id` でロボット ID を明示指定できる。既定は `wlan0` の IPv4 最終オクテット
   `- 100` で、**決定できない場合は 0 号機として動かず終了します**。
-- `--passthrough` で mode 4 を位置制御せず素通しする。G474 は mode 4 を処理しないため、mode 4 の診断では `--debug` と併用し、実機 UART へ送らない。
+- `--machine atlas` では位置制御を行わず、mode 4 は停止指令に変換します。
+- Orionでは `--passthrough` で mode 4 を位置制御せず素通しする。G474 は mode 4 を処理しないため、mode 4 の診断では `--debug` と併用し、実機 UART へ送らない。
 - `--tx-rate-hz` で位置制御パスの UART 送信レートを変更できる（既定 `100`）。
   500 Hz は G474 メインループ相当ですが UART 占有率 36% になるので、ST-Link で
   `ORE`/`FE`/`NE`/`PE` を確認してから使ってください。
@@ -141,7 +112,7 @@ uv run cm4-fleet deploy --all
 ### robot_feedback.out
 
 - `-n` でIP指定(例:101)
-- `/dev/serial0` の**唯一の読み手**です。UART から読んだ 128B を multicast へ再配信すると
+- 構成で指定したUARTの**唯一の読み手**です。UART から読んだ 128B を multicast へ再配信すると
   同時に、`127.0.0.1:(50100 + ロボットID)` へ loopback unicast でも投げます。
   `ai_cmd_v2.out` はこれを受けて位置制御ループを閉じます。
 

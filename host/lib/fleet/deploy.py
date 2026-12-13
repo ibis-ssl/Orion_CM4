@@ -139,7 +139,8 @@ def check_device(client, host):
     if not text:
         raise ValueError("個体設定が未登録です")
     device = json.loads(text)
-    if not isinstance(device, dict) or (device.get("profile"), device.get("machine_no")) != (host.profile, host.machine_no):
+    if (not isinstance(device, dict) or type(device.get("machine_no")) is not int or
+            (device.get("profile"), device.get("machine_no")) != (host.profile, host.machine_no)):
         raise ValueError("台帳と実機の構成・番号が一致しません")
     return cfg
 

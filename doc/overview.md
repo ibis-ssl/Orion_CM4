@@ -1,6 +1,8 @@
-# CM4 repoの概要
+# 機体SBCとホストツールの概要
 
-このrepoはRaspberry Pi CM4（BCM2711、Cortex-A72 ×4）の制御ブリッジ・カメラ・更新ツールと、Windows/Linuxのホストツールを管理する。
+OrionのRaspberry Pi CM4とAtlasのRadxa ZEROは、同じ `cm4/` のソースを使う。機種とSBCの組合せは[構成別設定](../cm4/deploy/profiles/)、機体番号は[個体設定](../SETUP.md)に置く。CubieA7Zの構成は無効。Windows/Linuxのホストツールは[フリート台帳](fleet.md)で機体を選択する。
+
+Atlas ZEROは `orion-bridge.target` で指令と帰還を直接起動する。カメラ・位置制御・Orion用FW更新は対象外。Mainの同期値から判別できるのは機種で、SBCの特定には個体設定を使う。
 
 ## 文書の責務と参照方向
 
@@ -32,6 +34,7 @@ specsの実装参照リンク → 担当repoの実装・操作文書
 | `cm4/control/` | 実機・simで共有する位置制御器 | [位置制御](position_control.md) |
 | `cm4/camera/` | 画像取得・ボール検出・HSV保存 | [カメラ](camera.md) |
 | `cm4/firmware/` | MCU更新と非走行確認ツール | [FW更新](firmware_update.md)、[ブリッジ確認](bridge.md#非走行での確認) |
+| `cm4/deploy/` | 構成と機体の検証・systemdの生成・サービス切替 | [初期導入](../SETUP.md) |
 | `cm4/build.sh`、`setup.sh`、`update.sh` | ビルド・初期導入・軽量更新 | [セットアップ](../SETUP.md) |
 | `host/apps/`、`host/lib/` | PC上のCLI・Qt GUIと共通処理 | [ホストツール](host_tools.md) |
 | `host/apps/main_network_gui.py` | 4WS MainへのUDP指令、feedback表示、DualSenseでのモード選択・操舵初期校正・極座標操作 | [ネットワークデバッグGUI](host_tools.md#main-network-gui) |
@@ -43,7 +46,7 @@ specsの実装参照リンク → 担当repoの実装・操作文書
 
 ## 制御API
 
-`cm4/lancher.py`は既定で`wlan0`のIPv4で待ち受ける。`ORION_CM4_NETWORK_INTERFACE`を設定すると、待受、機体IDの決定、カメラのマルチキャストに指定インターフェースを使う。機体IPは共通のネットワーク仕様に従う。`ORION_CM4_SERIAL_PORT`を設定すると、指令とfeedbackの両ブリッジに指定したUARTを使う。
+Orionの`cm4/lancher.py`は既定で`wlan0`のIPv4で待ち受ける。`ORION_CM4_NETWORK_INTERFACE`を設定すると、待受、機体IDの決定、カメラのマルチキャストに指定インターフェースを使う。機体IPは共通のネットワーク仕様に従う。`ORION_CM4_SERIAL_PORT`を設定すると、指令とfeedbackの両ブリッジに指定したUARTを使う。
 
 | API | 動作 |
 |---|---|

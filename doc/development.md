@@ -12,7 +12,7 @@
 ## 文書の役割
 
 - `README.md`: リポジトリの入口と主要な実行方法。
-- `SETUP.md`: CM4の初期セットアップと操作手順。
+- `SETUP.md`: 機種別SBCの初期セットアップと操作手順。
 - `doc/overview.md`: 現在の構成と詳細文書への入口。
 - `specs/`: AI・CM4・Main・PCなど複数モジュールにまたがる通信契約、単位、停止責務の正本。
 - `doc/bridge.md`、`position_control.md`、`camera.md`、`host_tools.md`等: このrepo内の実装・設定・操作の正本。
