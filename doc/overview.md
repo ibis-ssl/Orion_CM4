@@ -313,16 +313,16 @@ crane が見失っている、または vision が古すぎるロボットの `t
 
 # 端末2: cm4_sim
 ./cm4/bin/cm4_sim.out --robot-ids 0 \
-  --in-port 12345 --out-port 12346 --feedback-port-base 50100
+  --in-port-base 12400 --out-port 12346 --feedback-port-base 50100
 
-# 端末3: crane を sim:=true feedback_sim_mode:=false で起動
+# 端末3: crane を sim:=true で起動
 ```
 
 起動順は **simulator-cli → cm4_sim → crane**。
 
 | 用途 | アドレス:ポート |
 |---|---|
-| crane からの機体別mode 4（65B） | bind `0.0.0.0:12345` |
+| crane からの機体別mode 4（65B） | bind `0.0.0.0:12400+id`（`--in-port-base`） |
 | simulator-cli へのmode 3（715B） | `127.0.0.1:12346`（`--ibis-port` と揃える） |
 | simulator-cli からの feedback | bind `127.0.0.1:50100+id` |
 | crane からの設定パケット | bind `0.0.0.0:12350`（`--config-port`） |
