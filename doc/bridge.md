@@ -1,0 +1,79 @@
+# CM4ブリッジ実装
+
+この文書は`cm4/bridge/`のプロセス構成、起動オプション、CM4内の受信と転送を説明する。AI・CM4・Main間のバイト配置と単位は[制御パケット](../specs/common/control_packet.md)、[位置制御設定](../specs/common/config_packet.md)、[feedback](../specs/common/feedback_packet.md)を参照する。機器間の停止条件は[停止判定](../specs/common/safety_stop.md)を正本とする。
+
+## プロセス構成
+
+`cm4/lancher.py`の`POST /start`が`ai_cmd_v2.out`、`robot_feedback.out`、`cam_server_v3`を起動する。`/stop`はそれぞれを停止する。`/status`は`ai_cmd_v2.out`の存在だけで判定するため、feedbackやカメラを含む全機能の正常性は保証しない。
+
+`robot_feedback.out`だけがUARTを読む。`ai_cmd_v2.out`はUARTへ書き込み、現在位置はfeedbackブリッジからloopback UDPで受け取る。UARTを2プロセスで読み合う構成にしない。
+
+## ai_cmd_v2.out
+
+### 起動と入力
+
+`forward_ai_cmd_v2.cpp`をビルドしたバイナリである。`wlan0`のIPv4末尾からロボットIDを決定し、0～10の範囲で決められなければ終了する。テスト時は`--robot-id`で指定できる。
+
+| オプション | 用途・既定値 |
+|---|---|
+| `--serial-port` | UARTデバイス、`/dev/serial0` |
+| `-s` | baudrate、`1000000` |
+| `--ai-cmd-port` | AI指令の受信、`12345` |
+| `--config-port` | 位置制御設定の受信、`12350` |
+| `--local-cam-port` | CM4内のカメラ受信、`8890` |
+| `--feedback-port` | loopback feedbackの受信、`50100 + ID` |
+| `--tx-rate-hz` | 位置制御経路のUART送信レート、`100` Hz |
+| `--debug` | UART送信せずバイナリを表示 |
+| `--passthrough` | 位置制御せず転送。mode 4の診断では`--debug`を併用 |
+
+`--kp`、`--decel`、`--tolerance`は起動時の位置制御定数を指定する。計算と既定値は[位置制御](position_control.md)、安全停止のタイムアウト指定は[共通仕様](../specs/common/safety_stop.md)を参照する。不明な引数や値の欠落では起動しない。全引数は`-h`で確認する。
+
+### 制御経路
+
+- mode 4：共有の`position_controller`へデコード済みの入力を渡し、mode 3を生成する。
+- それ以外、または`--passthrough`指定時：位置制御せず、受信した指令のカウンタ変化を送信のきっかけにする。これは未実装mode 5～8の動作保証ではない。
+
+受信した指令をコピーして出力を作る。mode 4ではモード・引数・送信カウンタを差し替え、安全停止時は停止フラグとキック・ドリブルも処理する。実機のビジョン座標は上流値を維持する。バイト位置は共通仕様から参照し、ローカルの表へ複製しない。
+
+メインループは`usleep(1000)`でポーリングする。位置制御出力は`--tx-rate-hz`の時間ゲートで送るが、停止理由が変わる周期はゲートを待たない。実機とsimは同じ制御ソースをリンクする。
+
+### カメラとfeedback
+
+カメラのローカルUDPは[カメラ実装](camera.md#cm4向けローカルカメラ-udp)に従って受け、受信値をCM4内に保持する。UARTへコピーしない。
+
+feedbackは`127.0.0.1`にbindして受け、`robot_feedback_packet.h`の共有検証・復号を通す。正しいフレームだけで現在位置と受信時刻を更新する。CRCの計算と位置フィールドの配置はspecsが定義する。
+
+## robot_feedback.out
+
+`forward_robot_feedback.cpp`をビルドしたバイナリで、UARTの唯一の読み手である。同期を探してフレームを組み立て、共有ヘッダの検証を通過したものだけを外部multicastとloopbackへ渡す。
+
+`-n`には機体IDではなくCM4のIP末尾を渡す。たとえばID 4では`-n 104`とする。`lancher.py`が自動設定する。外部宛先は[ネットワーク仕様](../specs/common/system_overview.md#機体番号とネットワーク)、内部宛先は`127.0.0.1:(50000 + n)`である。
+
+4WSのSPI受信と、UDPコピーの機体種別マーカーを書き換える送信処理は未実装である。
+
+## 非走行での確認
+
+通常サービスと、UARTを使用する他の診断プロセスを停止してから実行する。Pythonには`pyserial`が必要である。
+
+```bash
+python3 -m pip install --user --break-system-packages pyserial
+sudo systemctl stop control_server.service
+python3 cm4/firmware/feedback_probe.py --count 50
+python3 cm4/firmware/feedback_bridge_probe.py --bridge cm4/bin/robot_feedback.out --machine-number 104 --count 50
+python3 cm4/firmware/command_probe.py --bridge cm4/bin/ai_cmd_v2.out --robot-id 4
+sudo systemctl start control_server.service
+```
+
+- `feedback_probe.py`：UART生フレームのCRCと位置の有限性を確認する。
+- `feedback_bridge_probe.py`：UARTからloopbackまでの転送を確認する。
+- `command_probe.py`：停止フラグ付き・速度0・キック0・ドリブル0のmode 3を1回送り、Mainのカウンタ反射を確認する。
+
+途中で失敗した場合も、UARTを使う診断プロセスの終了とサービス復帰を確認する。走行・カメラ追従の確認を兼ねる試験ではない。
+
+## ビルドとテスト
+
+[セットアップ](../SETUP.md)と`cm4/build.sh`を参照する。`robot_packet_layout_test.cpp`は制御・feedbackのサイズと配置、CRCの標準ベクタと破損検出を確認する。Python側の配置・CRC・種別判定は次で検査できる。
+
+```powershell
+python -m unittest host.lib.feedback.test_packet_layout host.lib.feedback.test_receiver
+```

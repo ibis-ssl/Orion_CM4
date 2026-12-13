@@ -39,7 +39,7 @@ from packet_codec import (  # noqa: E402
     CHECK_COUNTER, CMD_SIZE, CONTROL_MODE, CONTROL_MODE_ARGS, DRIBBLE_POWER, FEEDBACK_POS_X_OFFSET,
     FEEDBACK_POS_Y_OFFSET, FEEDBACK_SIZE, FEEDBACK_SYNC, FLAGS, KICK_POWER,
     LINEAR_VELOCITY_LIMIT_HIGH, INPUT_PACKET_SIZE, STOP_EMERGENCY_BIT, TARGET_GLOBAL_POS_X_HIGH,
-    TERMINAL_VELOCITY_HIGH, build_config_packet, build_packet, encode_two_byte as enc)
+    TERMINAL_VELOCITY_HIGH, build_config_packet, build_packet, feedback_crc8, encode_two_byte as enc)
 from packet_codec import MODE_POLAR_VELOCITY as POLAR_VELOCITY_TARGET_MODE  # noqa: E402
 from packet_codec import MODE_POSITION_TARGET as POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE  # noqa: E402
 
@@ -91,6 +91,7 @@ def build_feedback(x, y):
     fb[0], fb[1] = FEEDBACK_SYNC
     fb[FEEDBACK_POS_X_OFFSET:FEEDBACK_POS_X_OFFSET + 4] = struct.pack("<f", x)
     fb[FEEDBACK_POS_Y_OFFSET:FEEDBACK_POS_Y_OFFSET + 4] = struct.pack("<f", y)
+    fb[2] = feedback_crc8(fb)
     return bytes(fb)
 
 
@@ -165,7 +166,7 @@ class Bridge(object):
         return text
 
     def send_command(self, command):
-        self.tx.sendto(build_packet(self.robot_id, command), ("127.0.0.1", self.cmd_port))
+        self.tx.sendto(build_packet(command), ("127.0.0.1", self.cmd_port))
 
     def send_raw(self, payload):
         self.tx.sendto(payload, ("127.0.0.1", self.cmd_port))
@@ -222,7 +223,7 @@ class ForwardAiCmdV2Test(unittest.TestCase):
         """素通し経路は byte0 を 0xFE にする以外、受信 64 バイトを変えない。"""
         self.assertEqual(frame[0], 0xFE)
         self.assertEqual(bytes(frame[1:CMD_SIZE]), command[1:CMD_SIZE])
-        # カメラ未接続なので byte 64..70 はゼロ、byte 71 はチェックサム。
+        # byte 64..70 は未定義領域。送信側は常にゼロで初期化する。
         self.assertEqual(frame[CMD_SIZE:UART_PACKET_SIZE - 1], [0] * 7)
         self.assertEqual(frame[UART_PACKET_SIZE - 1], checksum(frame))
 
@@ -466,14 +467,16 @@ class ForwardAiCmdV2Test(unittest.TestCase):
         self.assertLessEqual(len(lines), 45, "UART 送信のたびに出ている (%d 行)" % len(lines))
 
     def test_malformed_datagrams_are_discarded(self):
-        """65バイト以外と他機宛ての指令は採用しない。"""
+        """長さ違いと先頭CHECK_COUNTER不一致の指令は採用しない。"""
         bridge = self.start(12480)
         command = build_command(7, POLAR_VELOCITY_TARGET_MODE)
         bridge.send_command(command)
         time.sleep(0.1)
         before = len(bridge.frames())
+        bad_counter = bytearray(build_packet(build_command(8, POLAR_VELOCITY_TARGET_MODE)))
+        bad_counter[0] ^= 1
         for payload in (b"", b"\x00" * 64, b"\x00" * (INPUT_PACKET_SIZE + 1),
-                        b"\x00" * 715, build_packet(bridge.robot_id + 1, command)):
+                        b"\x00" * 715, bad_counter):
             bridge.send_raw(payload)
             time.sleep(0.05)
         time.sleep(0.2)

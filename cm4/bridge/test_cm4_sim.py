@@ -38,7 +38,16 @@ from packet_codec import (  # noqa: E402
     MODE_POSITION_TARGET, PACKET_SIZE, SLOT_SIZE, SLOTS, STOP_EMERGENCY_BIT,
     TARGET_GLOBAL_POS_X_HIGH, TARGET_GLOBAL_POS_Y_HIGH, TARGET_GLOBAL_THETA_HIGH,
     TERMINAL_VELOCITY_HIGH, VISION_GLOBAL_THETA_HIGH, VISION_GLOBAL_X_HIGH, VISION_GLOBAL_Y_HIGH,
-    build_config_packet, build_packet, decode_two_byte, encode_two_byte)
+    build_config_packet, decode_two_byte, encode_two_byte)
+
+
+def build_packet(robot_id, command):
+    """テスト用: 送り先の機体と指令 64 B を [robot_id][指令] にまとめる。
+
+    実際のワイヤ形式（先頭 CHECK_COUNTER、機体は受信ポートで識別）への変換は
+    Cm4Sim.send_command が行う。
+    """
+    return bytes([robot_id]) + bytes(command)
 
 # 既定 (12345 / 12346 / 50100) から離す
 # ポートはテストごとにずらし、さらにプロセスごとにもずらす。

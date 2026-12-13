@@ -1,4 +1,4 @@
-﻿# ホスト PC 側ツール
+# ホスト PC 側ツール
 
 ホスト側で実行する Python ツールは `host/` にまとめています。
 
@@ -60,38 +60,34 @@ CM4 側カメラサーバーの raw/mask 画像、座標、HSV 設定を確認�
 uv run cam-viewer --machine-no 10
 ```
 
-## robot feedback ツール
+## 生フィードバック用デバッグツール
+
+以下のCLIとQtビューアはOrionMainと4WS Mainの128バイト生フィードバックを扱います。UDP転送コピーの[共通仕様のUDP同期値](../specs/common/feedback_packet.md#ヘッダ)で機体を自動判別し、両機種とも共通のデコーダを使います。CRC不一致は診断値として表示し、未知の同期値・指定種別との不一致・不正な操舵角符号はdecode errorとして扱います。必要なら`--machine-type orion`または`--machine-type 4ws`で受信する種別を指定できます。共通状態の設計は[specsの提案](../specs/proposals/cm4_status_packet.md)を参照してください。4WS Mainの生データ配信は未実装です。
 
 ### `robot-feedback-receiver`
 
-CM4 から送信される robot feedback の UDP multicast を受信し、128 バイトパケットをデコードして標準出力へ出します。
+CM4から送信されるMainの生フィードバックをUDP multicastで受信し、共通形式でデコードして標準出力へ出します。受信インターフェイスIPは対象CM4への経路から自動選択します。必要な場合は`--interface-ip`で明示できます。
 
 ```powershell
 uv run robot-feedback-receiver --machine-no 3
 uv run robot-feedback-receiver --machine-no 3 --max-packets 10
 uv run robot-feedback-receiver --machine-no 3 --max-packets 1 --receive-timeout 5
 uv run robot-feedback-receiver --machine-no 3 --json
+uv run robot-feedback-receiver --machine-no 3 --machine-type 4ws --json
 ```
 
 ### `robot-feedback-viewer`
 
-robot feedback を Qt GUI で時系列表示します。
+OrionMainと4WS Mainの生フィードバックをQt GUIの共通画面に表示します。表示中の機体タイプは同期値から示します。受信インターフェイスIPは接続時に対象CM4への経路から自動選択し、画面の`interface IP`欄または`--interface-ip`で指定もできます。接続先の機体番号を変えた場合も、`auto`なら選択し直します。
+受信レート[packets/s]と直近の受信間隔[ms]を左右別の縦軸を持つ同じ時系列プロットに表示します。4輪の駆動モーター回転数[rps]も1つの時系列プロットに表示します。各輪の回転数・電流[A]・温度[°C]、操舵角[rad]・操舵モーター温度[°C]の現在値は表で確認できます。
 
 ```powershell
 uv run robot-feedback-viewer --machine-no 10
 uv run robot-feedback-viewer --machine-no 10 --interface-ip 192.168.20.200
+uv run robot-feedback-viewer --machine-no 10 --machine-type 4ws
 ```
 
-### `robot-feedback-rerun`
-
-robot feedback を Rerun に記録・表示します。
-
-```powershell
-uv run robot-feedback-rerun --machine-no 3
-uv run robot-feedback-rerun --machine-no 3 --max-packets 10
-uv run robot-feedback-rerun --machine-no 3 --max-packets 1 --receive-timeout 5
-uv run robot-feedback-rerun --machine-no 3 --no-spawn
-```
+デコーダと表示項目は[共通feedback配置](../specs/common/feedback_packet.md)に対応しています。
 
 ## フリート管理ツール
 
@@ -116,6 +112,15 @@ uv run cm4-fleet status --all
 - `host/lib/feedback/receiver.py`
 - `host/apps/robot_feedback_receiver_cli.py`
 - `host/apps/robot_feedback_viewer.py`
-- `host/apps/robot_feedback_rerun.py`
 - `host/apps/cm4_fleet_cli.py`
 - `host/lib/fleet/`
+
+## 指令タイミング診断
+
+`command-timing-probe`は停止フラグ付きの指令を周期送信し、送信時刻をCSVへ保存します。宛先は`--host`で指定し、`--robot-id`をパケットの識別子として送ることはありません。simを対象にする場合は対応する機体別ポートを指定します。
+
+```powershell
+uv run command-timing-probe --host 192.168.20.108 --robot-id 8 --seconds 30 --output .\timing_run1
+```
+
+`analyze-command-timing`は複数runを時計ドメインごとに集計します。CM4単独の受信観測には`cm4/bridge/udp_rx_monitor.py`を使います。通常ブリッジと同じUDPポートへ並行bindしないでください。
