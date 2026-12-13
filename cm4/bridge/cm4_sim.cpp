@@ -1,12 +1,12 @@
 // このファイルはシミュレータ用の CM4 相当プロセスを担当する。
 //
-// crane から機体別の65バイト指令をUDPで受け、実機と同一の
+// crane から機体別ポート (12400+id) で65バイト指令をUDPで受け、実機と同一の
 // position_controller で位置制御ループを閉じ、mode 3 (速度指令) の 715 バイトを
 // simulator-cli へ UDP で送る。simulator-cli は G474 とロボット物理を担当し、
 // 位置制御は行わない。
 //
 //   実機:  crane --UDP:12345 mode4--> ai_cmd_v2.out --UART mode3--> G474
-//   sim :  crane --UDP:12345 mode4--> cm4_sim       --UDP:12346 mode3--> simulator-cli
+//   sim :  crane --UDP:(12400+id) mode4--> cm4_sim --UDP:12346 mode3--> simulator-cli
 //
 // feedback は simulator-cli から 127.0.0.1:(50100+id) へ届き、実機の
 // robot_feedback.out と同じ multicast 224.5.20.(100+id):(50100+id) へ再配信する。
@@ -64,7 +64,7 @@ constexpr uint8_t kEmptySlotRobotId = 0xFF;  // 担当しないスロットの�
 struct Options
 {
   std::vector<int> robot_ids;
-  int in_port = 12345;
+  int in_port_base = 12400;
   std::string out_addr = "127.0.0.1";
   int out_port = 12346;
   int feedback_port_base = 50100;
@@ -108,7 +108,7 @@ void printUsage(const char * argv0)
     "使い方: %s [オプション]\n"
     "\n"
     "  --robot-ids 0,1,2         担当するスロット (既定: 0..10 の全 11 台)\n"
-    "  --in-port 12345           crane からの65B指令を受ける UDP ポート\n"
+    "  --in-port-base 12400      crane からの65B指令を受ける UDP ポート基準 (12400+id)\n"
     "  --out-addr 127.0.0.1      simulator-cli の待つアドレス\n"
     "  --out-port 12346          simulator-cli の --ibis-port と揃える\n"
     "  --feedback-port-base 50100 simulator-cli の --ibis-feedback-port-base と揃える\n"
@@ -175,9 +175,9 @@ bool parseOptions(int argc, char * argv[], Options * o)
     } else if (a == "--robot-ids") {
       if (!next(&v)) return false;
       if (!parseIntList(v, &o->robot_ids)) return false;
-    } else if (a == "--in-port") {
+    } else if (a == "--in-port-base") {
       if (!next(&v)) return false;
-      o->in_port = atoi(v);
+      o->in_port_base = atoi(v);
     } else if (a == "--out-addr") {
       if (!next(&v)) return false;
       o->out_addr = v;
@@ -308,7 +308,7 @@ public:
   bool enabled() const { return delay_ms_ > 0.0 || jitter_ms_ > 0.0 || loss_rate_ > 0.0; }
 
   // 受信したパケットを取り込む。捨てた場合は false。
-  bool push(const uint8_t * data, uint64_t now_ms)
+  bool push(uint8_t robot_id, const uint8_t * data, uint64_t now_ms)
   {
     if (loss_rate_ > 0.0) {
       std::uniform_real_distribution<double> coin(0.0, 1.0);
@@ -329,6 +329,7 @@ public:
     mixHash(static_cast<uint64_t>(delay * 1000.0 + 0.5));
     Entry e;
     e.deliver_ms = now_ms + static_cast<uint64_t>(delay + 0.5);
+    e.robot_id = robot_id;
     memcpy(e.data, data, kInputPacketSize);
     queue_.push_back(e);
     // ジッタで順序が入れ替わりうるので配送時刻順に保つ
@@ -337,9 +338,10 @@ public:
   }
 
   // 期限の到来したパケットを 1 つ取り出す。無ければ false。
-  bool pop(uint64_t now_ms, uint8_t * out)
+  bool pop(uint64_t now_ms, uint8_t * out_robot_id, uint8_t * out)
   {
     if (queue_.empty() || queue_.front().deliver_ms > now_ms) return false;
+    *out_robot_id = queue_.front().robot_id;
     memcpy(out, queue_.front().data, kInputPacketSize);
     queue_.pop_front();
     return true;
@@ -361,6 +363,7 @@ private:
   struct Entry
   {
     uint64_t deliver_ms;
+    uint8_t robot_id;
     uint8_t data[kInputPacketSize];
   };
   std::mt19937 rng_;
@@ -378,6 +381,7 @@ private:
 struct RobotState
 {
   bool handled = false;
+  int in_sock = -1;
   int feedback_sock = -1;
 
   // crane から最後に届いたコマンド (64 バイトの生バイト列)。
@@ -539,9 +543,11 @@ int main(int argc, char * argv[])
   RobotState robots[kRobotSlots];
   for (int id : opt.robot_ids) robots[id].handled = true;
 
-  // crane からの入力
-  const int in_sock = bindUdp(nullptr, opt.in_port, /*reuse_addr=*/false);
-  if (in_sock < 0) return 1;
+  // crane からの入力 (id ごとに機体別ポートで受ける)
+  for (int id : opt.robot_ids) {
+    robots[id].in_sock = bindUdp(nullptr, opt.in_port_base + id, /*reuse_addr=*/false);
+    if (robots[id].in_sock < 0) return 1;
+  }
 
   // 設定入力はユニキャストとloopbackの双方を受けるためINADDR_ANYにbindする。
   const int config_sock = orion::openConfigSocket(opt.config_port);
@@ -595,7 +601,7 @@ int main(int argc, char * argv[])
   }
 
   printf("cm4_sim 開始\n");
-  printf("  crane 入力      : 0.0.0.0:%d (機体別65B)\n", opt.in_port);
+  printf("  crane 入力      : 0.0.0.0:%d+id (機体別65B)\n", opt.in_port_base);
   printf("  simulator 出力  : %s:%d (mode 3, 715B)\n", opt.out_addr.c_str(), opt.out_port);
   printf("  feedback 入力   : 127.0.0.1:%d+id\n", opt.feedback_port_base);
   printf("  feedback 入力形式: %s\n", opt.simulator_feedback_format == orion::sim_feedback::FeedbackFormat::Common ? "common" : "legacy");
@@ -624,20 +630,24 @@ int main(int argc, char * argv[])
 
   // --- crane からの受信を劣化キューへ積む（ノンブロッキング） ---
   auto drainCraneInput = [&]() {
-    while (true) {
-      // MSG_TRUNCで実長を得て、65バイトを超えるデータグラムを拒否する。
-      const ssize_t n = recv(in_sock, rx, sizeof(rx), MSG_DONTWAIT | MSG_TRUNC);
-      if (n < 0) break;
-      if (n != kInputPacketSize) continue;
-      degrader.push(rx, clock.nowMs());
+    for (int id : opt.robot_ids) {
+      while (true) {
+        // MSG_TRUNCで実長を得て、65バイトを超えるデータグラムを拒否する。
+        const ssize_t n = recv(robots[id].in_sock, rx, sizeof(rx), MSG_DONTWAIT | MSG_TRUNC);
+        if (n < 0) break;
+        if (n != kInputPacketSize) continue;
+        // 先頭バイトは本体の CHECK_COUNTER と一致しなければならない。
+        if (rx[0] != rx[1 + CHECK_COUNTER]) continue;
+        degrader.push(static_cast<uint8_t>(id), rx, clock.nowMs());
+      }
     }
   };
 
   // --- 劣化キューから期限到来分を取り出してロボット状態へ反映 ---
   auto applyDeliveredCommands = [&]() {
     uint8_t pkt[kInputPacketSize];
-    while (degrader.pop(clock.nowMs(), pkt)) {
-      const uint8_t robot_id = pkt[0];
+    uint8_t robot_id = 0;
+    while (degrader.pop(clock.nowMs(), &robot_id, pkt)) {
       if (robot_id >= kRobotSlots || !robots[robot_id].handled) continue;
       const uint8_t * cmd = pkt + 1;
       if (commandSlotIsEmpty(cmd)) continue;
@@ -785,9 +795,11 @@ int main(int argc, char * argv[])
   fflush(stdout);
 
   close(config_sock);
-  close(in_sock);
   close(out_sock);
   if (relay_sock >= 0) close(relay_sock);
-  for (int id : opt.robot_ids) close(robots[id].feedback_sock);
+  for (int id : opt.robot_ids) {
+    close(robots[id].in_sock);
+    close(robots[id].feedback_sock);
+  }
   return 0;
 }

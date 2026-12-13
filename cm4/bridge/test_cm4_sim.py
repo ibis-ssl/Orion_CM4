@@ -46,7 +46,7 @@ from packet_codec import (  # noqa: E402
 # ときに bind が EADDRINUSE で失敗し（crane 入力ソケットには意図的に
 # SO_REUSEADDR を付けていない）、「起動したつもりで何も返ってこない」形で
 # 散発的に落ちる。落ちたテストが残したプロセスが次の実行まで生き残る例もあった。
-PORT_BASE = 20000 + (os.getpid() % 300) * 64
+PORT_BASE = 20000 + (os.getpid() % 60) * 256
 FEEDBACK_BASE = 40000 + (os.getpid() % 90) * 256
 _port_slot = itertools.count()
 
@@ -117,19 +117,19 @@ _live_sims = []
 class Cm4Sim:
     """cm4_sim.out を起動し、crane 側と simulator-cli 側の両方を演じるヘルパ。"""
 
-    def __init__(self, robot_ids="0", extra_args=(), out_port=None, in_port=None,
+    def __init__(self, robot_ids="0", extra_args=(), out_port=None, in_port_base=None,
                  feedback_base=None, relay=False, relay_port_base=None, config_port=None):
         slot = next(_port_slot) % 16
-        in_port = PORT_BASE + slot * 4 if in_port is None else in_port
-        out_port = PORT_BASE + slot * 4 + 1 if out_port is None else out_port
-        config_port = PORT_BASE + slot * 4 + 2 if config_port is None else config_port
+        in_port_base = PORT_BASE + slot * 16 if in_port_base is None else in_port_base
+        out_port = PORT_BASE + slot * 16 + 11 if out_port is None else out_port
+        config_port = PORT_BASE + slot * 16 + 12 if config_port is None else config_port
         feedback_base = FEEDBACK_BASE + slot * 16 if feedback_base is None else feedback_base
         # 再配信先は入力ポートと独立 (crane の crane_robot_receiver は 50100+id 固定)。
         # テストでは既定の 50100 を塞がないよう、入力と同じ値を明示指定する。
         relay_port_base = feedback_base if relay_port_base is None else relay_port_base
         self.feedback_relay_port_base = relay_port_base
         _live_sims.append(self)
-        self.in_port = in_port
+        self.in_port_base = in_port_base
         self.config_port = config_port
         self.feedback_base = feedback_base
         # simulator-cli 役: cm4_sim の出力を受ける
@@ -144,7 +144,7 @@ class Cm4Sim:
         args = [str(BINARY),
                 "--rate-hz", "100",
                 "--robot-ids", robot_ids,
-                "--in-port", str(in_port),
+                "--in-port-base", str(in_port_base),
                 "--out-addr", "127.0.0.1", "--out-port", str(out_port),
                 "--feedback-port-base", str(feedback_base),
                 "--simulator-feedback-format", "legacy",
@@ -180,7 +180,12 @@ class Cm4Sim:
         raise RuntimeError(f"cm4_sim.out が {deadline_s}s 以内に出力を始めませんでした")
 
     def send_command(self, packet):
-        self.tx.sendto(packet, ("127.0.0.1", self.in_port))
+        robot_id = packet[0] if len(packet) > 0 else 0
+        payload = packet
+        if len(packet) == SLOT_SIZE:
+            # 新形式は受信ポート番号で機体を識別し、先頭バイトに CHECK_COUNTER を置く。
+            payload = bytes([packet[1 + CHECK_COUNTER]]) + packet[1:]
+        self.tx.sendto(payload, ("127.0.0.1", self.in_port_base + robot_id))
 
     def send_config(self, kp, decel, tolerance, robot_id=0xFF, ki=0.0, kd=0.0):
         self.tx.sendto(build_config_packet(kp, decel, tolerance, robot_id, ki, kd), ("127.0.0.1", self.config_port))
@@ -317,12 +322,16 @@ class Cm4SimSmokeTest(unittest.TestCase):
             sim.close()
 
     def test_input_requires_one_robot_command(self):
-        """入力は65バイト固定で、出力の715バイトを送り返しても採用しない。"""
+        """入力は65バイト固定で、715バイトやCHECK_COUNTER不一致を採用しない。"""
         sim = Cm4Sim(robot_ids="0")
         try:
             sim.send_command(bytes(PACKET_SIZE))
             sim.send_command(bytes(66))
             sim.send_command(build_packet(1, build_command(1)))
+            # 先頭バイトが CHECK_COUNTER と一致しないデータグラムは捨てる。
+            bad_header = bytearray(build_packet(0, build_command(5)))
+            bad_header[0] = 6
+            sim.tx.sendto(bytes(bad_header), ("127.0.0.1", sim.in_port_base + 0))
             time.sleep(0.05)
             out = sim.recv_latest_output()
             self.assertIsNotNone(out)
