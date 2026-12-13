@@ -452,7 +452,8 @@ class Console(QWidget):
                 self.stop()
         self.fresh = ready
         if fb:
-            self.state.setText("4WS 受信中" if fb["machine_type"] == "4ws" else "Orion 受信中・操作不可")
+            drive = data.get("drive") or "状態不明"
+            self.state.setText(f"4WS 受信中 ／ Main {drive}" if fb["machine_type"] == "4ws" else "Orion 受信中・操作不可")
         else:
             self.state.setText("feedback 待ち" if self.link else "自動接続待ち")
         for label, text in zip(self.metrics, (data.get("hz","—"), display(data.get("rtt")),
@@ -525,7 +526,7 @@ class Console(QWidget):
                                "停止 ／ DualSense 未接続" if not sample else
                                "停止 ／ 入力確認" if self.mode == 6 else
                                "停止 ／ feedback 待ち" if not self.fresh else
-                               "指令有効 ／ R1 解放で停止" if self.intent.enabled else "停止 ／ 中立から R1")
+                               "指令送信中 ／ R1 解放で停止" if self.intent.enabled else "停止 ／ 中立から R1")
 
     def poll(self):
         now = time.monotonic()

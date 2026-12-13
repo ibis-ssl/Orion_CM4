@@ -24,7 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "robot_feedback_packet.h"
+#include "feedback_stream.h"
 
 // CM4のprimary UARTを示す安定名。現在はPL011 (/dev/ttyAMA0) に割り当てる。
 #define SERIAL_PORT "/dev/serial0"
@@ -149,44 +149,18 @@ int main(int argc, char * argv[])
   loopback_addr.sin_addr.s_addr = inet_addr("127.0.0.1");
   printf("loopback : 127.0.0.1:%d (ai_cmd_v2.out の位置制御ループ用)\n", 50000 + machine_number);
 
-  char uart_rx_buf[PACKET_SIZE];
-  uint32_t buf_idx = 0;
-
-  while (1) {
+  sockaddr_in status_addr = addr;
+  status_addr.sin_port = htons(50300 + machine_number);  // 50400 + 機体番号
+  FeedbackStream stream;
+  while (true) {
     size_t n = serial.read_some(boost::asio::buffer(buf, sizeof(buf)));
-    for (size_t i = 0; i < n; i++) {
-      /*if(buf[i] == '\n'){
-        printf("n = %3d ",n);
-      }
-      printf("%c",buf[i]);*/
-
-      // char は x86 で符号付き、ARM で符号なし。0x80 以上と比較するので
-      // uint8_t へ明示キャストしないと x86 ビルドで常に false になる。
-      const uint8_t byte = static_cast<uint8_t>(buf[i]);
-      if (byte == FEEDBACK_SYNC0 && buf_idx < 2) {
-        uart_rx_buf[buf_idx] = buf[i];
-        buf_idx = 1;
-      } else if (buf_idx == 1 && isFeedbackSync1(byte)) {
-        uart_rx_buf[buf_idx] = buf[i];
-        buf_idx = 2;
-      } else if (buf_idx == 1) {
-        buf_idx = 0;
-      } else if (buf_idx >= 2) {
-        uart_rx_buf[buf_idx] = buf[i];
-        buf_idx++;
-        if (buf_idx >= PACKET_SIZE) {
-          buf_idx = 0;
-          if (!isFeedbackPacketValid(uart_rx_buf, PACKET_SIZE)) continue;
-          sendto(sock, uart_rx_buf, PACKET_SIZE, 0, (struct sockaddr *)&addr, sizeof(addr));
-          sendto(sock, uart_rx_buf, PACKET_SIZE, 0, (struct sockaddr *)&loopback_addr, sizeof(loopback_addr));
-          printf("check_counter : %3d / ", (uint8_t)uart_rx_buf[3]);
-
-          for (int pi = 0; pi < PACKET_SIZE; pi++) {
-            printf("0x%02x ", uart_rx_buf[pi]);
-          }
-          printf("\n");
-        }
-      }
+    for (size_t i = 0; i < n; ++i) {
+      stream.feed(static_cast<uint8_t>(buf[i]), [&](const uint8_t * frame) {
+        sendto(sock, frame, PACKET_SIZE, 0, (struct sockaddr *)&addr, sizeof(addr));
+        sendto(sock, frame, PACKET_SIZE, 0, (struct sockaddr *)&loopback_addr, sizeof(loopback_addr));
+      }, [&](const uint8_t * frame) {
+        sendto(sock, frame, DRIVE_STATUS_SIZE, 0, (struct sockaddr *)&status_addr, sizeof(status_addr));
+      });
     }
   }
 

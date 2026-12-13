@@ -1,0 +1,52 @@
+// UARTの共通帰還と直後の駆動状態を分離し、破損時は次の同期位置から読み直す。
+#pragma once
+
+#include "robot_feedback_packet.h"
+
+constexpr size_t DRIVE_STATUS_SIZE = 8;
+constexpr uint8_t DRIVE_STATUS_SYNC = 0xec;
+
+class FeedbackStream
+{
+public:
+  template<class SendFeedback, class SendStatus>
+  void feed(uint8_t byte, SendFeedback feedback, SendStatus status)
+  {
+    data_[used_++] = byte;
+    while (used_) {
+      if (data_[0] == FEEDBACK_SYNC0) {
+        if (used_ == 1) return;
+        if (isFeedbackSync1(data_[1])) {
+          if (used_ < FEEDBACK_PACKET_SIZE) return;
+          if (isFeedbackPacketValid(data_, FEEDBACK_PACKET_SIZE)) {
+            paired_ = data_[1] == FEEDBACK_SYNC1_4WS;
+            cycle_ = data_[4];
+            echo_ = data_[3];
+            feedback(data_);
+            used_ = 0;
+            return;
+          }
+        } else if (paired_ && data_[1] == DRIVE_STATUS_SYNC) {
+          if (used_ < DRIVE_STATUS_SIZE) return;
+          if (data_[2] == feedbackCrc8(data_ + 3, 5) && data_[3] == 1 &&
+              data_[4] == FEEDBACK_SYNC1_4WS && data_[5] == cycle_ &&
+              (data_[6] <= 7 || data_[6] == 0x80) && data_[7] == echo_) {
+            status(data_);
+            used_ = 0;
+            paired_ = false;
+            return;
+          }
+        }
+      }
+      paired_ = false;
+      --used_;
+      memmove(data_, data_ + 1, used_);
+    }
+  }
+
+private:
+  uint8_t data_[FEEDBACK_PACKET_SIZE]{};
+  size_t used_ = 0;
+  bool paired_ = false;
+  uint8_t cycle_ = 0, echo_ = 0;
+};

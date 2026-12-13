@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from host.lib.main_network import Link
 from host.lib.main_dualsense import Sample
-from host.lib.feedback.packet import calc_feedback_crc8
+from host.lib.feedback.packet import calc_feedback_crc8, crc8_atm
 
 
 def feedback(counter):
@@ -35,7 +35,42 @@ class NetworkGuiTest(unittest.TestCase):
         wheels = self.link.status(10)["feedback"]["wheels"]
         self.assertIsNone(wheels[0][2])
         self.assertEqual(wheels[1][2], 0)
+        self.assertIsNone(wheels[1][1])
+        self.assertIsNone(wheels[1][3])
         self.assertIsNone(self.link.status(11)["feedback"])
+
+    def test_drive_status(self):
+        def raw(cycle):
+            f = feedback(10)
+            f[4] = cycle
+            f[2] = calc_feedback_crc8(f)
+            return f
+
+        state = bytearray([171, 236, 0, 1, 235, 255, 6, 10])
+        state[2] = crc8_atm(state[3:])
+        self.link.receive_drive(state, self.robot, 10)
+        self.assertIsNone(self.link.drive_status(10))
+        self.link.receive(raw(255), self.robot, 10)
+        self.assertEqual(self.link.drive_status(10), "起動失敗")
+        for code in (1, 2, 3, 4, 5, 7, 128):
+            msg = bytearray(state)
+            msg[5:7] = bytes([code, code])
+            msg[2] = crc8_atm(msg[3:])
+            self.link.receive(raw(code), self.robot, 10.01)
+            self.link.receive_drive(msg, self.robot, 10.01)
+            self.assertEqual(self.link.drive_status(10.01) == "AI駆動許可", code == 128)
+        self.link.receive(raw(128), self.robot, 10.09)
+        self.link.receive_drive(msg, self.robot, 10.09)
+        self.assertIsNone(self.link.drive_status(10.12))
+        for bad in (msg[:-1], msg + b"x", state[:2]+b"xx"+state[4:]):
+            self.link.receive_drive(bad, self.robot, 10.13)
+        self.link.receive_drive(msg, "192.168.20.101", 10.14)
+        self.assertIsNone(self.link.drive_status(10.14))
+        self.link.receive_drive(msg, self.robot, 10.15)
+        self.link.receive(raw(128), self.robot, 10.15)
+        self.assertEqual(self.link.drive_status(10.15), "AI駆動許可")
+        self.link.receive(feedback(10)[:1] + b"\xea" + feedback(10)[2:], self.robot, 10.16)
+        self.assertIsNone(self.link.drive_status(10.16))
 
     def test_machine_identity(self):
         for sync, expected in ((0xEA, "orion"), (0xEB, "4ws")):

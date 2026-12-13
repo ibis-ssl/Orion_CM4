@@ -11,7 +11,7 @@ import time
 from cm4.bridge.packet_codec import (
     CHECK_COUNTER, CMD_SIZE, CONTROL_MODE, FLAGS, STOP_EMERGENCY_BIT, STEER_INIT_BIT, build_packet,
 )
-from host.lib.feedback.packet import PACKET_SIZE, SYNC0, SYNC1, UDP_4WS_SYNC1, decode_robot_feedback_packet
+from host.lib.feedback.packet import PACKET_SIZE, SYNC0, SYNC1, UDP_4WS_SYNC1, crc8_atm, decode_robot_feedback_packet
 from host.lib.feedback.receiver import multicast_endpoint, open_multicast_socket, resolve_feedback_interface_ip
 
 
@@ -31,14 +31,22 @@ def finite(value):
 
 def telemetry(packet):
     wheels = []
+    atlas = packet.sync1 == UDP_4WS_SYNC1
     for index, angle in enumerate(packet.steering_angle):
         wheels.append([
-            finite(getattr(packet, f"motor_feedback_{index}")), packet.motor_current[index],
-            finite(math.degrees(angle)), packet.temp_motor[index], packet.temp_steering_motor[index],
+            finite(getattr(packet, f"motor_feedback_{index}")), None if atlas else packet.motor_current[index],
+            finite(math.degrees(angle)), None if atlas else packet.temp_motor[index],
+            packet.temp_steering_motor[index] or None if atlas else packet.temp_steering_motor[index],
         ])
     return dict(wheels=wheels, battery=finite(packet.battery_voltage),
                 echo=packet.check_counter, cycle=packet.tx_cycle_count,
                 fault=packet.current_error_id, sync=packet.sync1, machine_type=packet.machine_type)
+
+
+DRIVE_STATES = {
+    0: "待機", 1: "手動準備完了", 2: "手動操作中", 3: "校正中",
+    4: "異常", 5: "起動中", 6: "起動失敗", 7: "他の操作元", 0x80: "AI駆動許可",
+}
 
 
 class Link:
@@ -49,9 +57,13 @@ class Link:
         self.ip = str(ipaddress.IPv4Address(resolve_feedback_interface_ip(machine, interface)))
         self.rx = open_multicast_socket(*multicast_endpoint(machine), self.ip)
         self.rx.setblocking(False)
+        self.drive = None
+        self.pairs = {}
         self.tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             self.tx.bind((self.ip, 0))
+            self.drive_rx = open_multicast_socket(multicast_endpoint(machine)[0], 50400 + machine, self.ip)
+            self.drive_rx.setblocking(False)
         except OSError:
             self.rx.close()
             self.tx.close()
@@ -87,6 +99,42 @@ class Link:
                 self.rtt = (now - stamp) * 1000
                 self.last_ack = now
         self.latest = packet
+        if packet.sync1 != UDP_4WS_SYNC1:
+            self.drive = None
+            self.pairs.clear()
+        else:
+            self.pair(packet.tx_cycle_count, packet.check_counter, now, None)
+
+    def receive_drive(self, data, source, now):
+        if (source != self.target[0] or len(data) != 8 or data[:2] != b"\xab\xec"
+                or data[3:5] != b"\x01\xeb" or data[2] != crc8_atm(data[3:])
+                or data[6] not in DRIVE_STATES):
+            return
+        self.pair(data[5], data[7], now, bytes(data))
+
+    def pair(self, cycle, echo, now, message):
+        # 別ポートで前後する2種類のフレームを周期番号と指令エコーで照合する。
+        slot = cycle % 16
+        previous = self.pairs.get(slot)
+        if (not previous or previous[:2] != (cycle, echo) or now - previous[2] >= .1
+                or (previous[3] is None) == (message is None)):
+            self.pairs[slot] = (cycle, echo, now, message)
+            return
+        del self.pairs[slot]
+        data, stamp = (message, now) if message else (previous[3], previous[2])
+        if self.drive and now - self.drive[1] < .1:
+            delta = (data[5] - self.drive[0][5]) & 255
+            if not 0 < delta < 128:
+                return
+        self.drive = (data, stamp)
+
+    def drive_status(self, now):
+        if not self.drive or not self.atlas_ready(now) or now - self.times[-1] >= .1:
+            return None
+        data, stamp = self.drive
+        if now - stamp >= .1:
+            return None
+        return DRIVE_STATES[data[6]]
 
     def fresh(self, now):
         return bool(self.times and now - self.times[-1] < .5)
@@ -133,7 +181,7 @@ class Link:
     def status(self, now):
         while self.times and now - self.times[0] >= 1:
             self.times.popleft()
-        return dict(ip=self.ip, rx=self.received, hz=len(self.times), errors=self.errors,
+        return dict(drive=self.drive_status(now), ip=self.ip, rx=self.received, hz=len(self.times), errors=self.errors,
                     feedback=telemetry(self.latest) if self.fresh(now) else None,
                     rtt=self.rtt if now - self.last_ack < 1 else None,
                     tx=self.sent, packet=self.last_packet, streaming=self.command is not None)
@@ -143,7 +191,7 @@ class Link:
 
     def run(self):
         # GUIの描画が止まっても更新期限を判定できるよう、通信は専用スレッドで行う。
-        with self.rx, self.tx:
+        with self.rx, self.drive_rx, self.tx:
             try:
                 try:
                     self._loop()
@@ -161,6 +209,12 @@ class Link:
                 except BlockingIOError:
                     break
                 self.receive(data, source[0], time.monotonic())
+            for _ in range(64):
+                try:
+                    data, source = self.drive_rx.recvfrom(64)
+                except BlockingIOError:
+                    break
+                self.receive_drive(data, source[0], time.monotonic())
             now = time.monotonic()
             while True:
                 try:
