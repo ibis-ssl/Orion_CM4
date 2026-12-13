@@ -10,7 +10,13 @@
 
 constexpr int FEEDBACK_PACKET_SIZE = 128;
 constexpr uint8_t FEEDBACK_SYNC0 = 0xAB;
-constexpr uint8_t FEEDBACK_SYNC1 = 0xEA;
+constexpr uint8_t FEEDBACK_SYNC1 = 0xEA;  // Orion
+constexpr uint8_t FEEDBACK_SYNC1_4WS = 0xEB;
+
+inline bool isFeedbackSync1(uint8_t value)
+{
+  return value == FEEDBACK_SYNC1 || value == FEEDBACK_SYNC1_4WS;
+}
 
 #pragma pack(push, 1)
 
@@ -79,7 +85,7 @@ inline bool isFeedbackPacketValid(const void * buf, size_t size)
 {
   if (size != FEEDBACK_PACKET_SIZE) return false;
   const uint8_t * bytes = static_cast<const uint8_t *>(buf);
-  return bytes[0] == FEEDBACK_SYNC0 && bytes[1] == FEEDBACK_SYNC1 &&
+  return bytes[0] == FEEDBACK_SYNC0 && isFeedbackSync1(bytes[1]) &&
          bytes[2] == feedbackCrc8(bytes + 3, FEEDBACK_PACKET_SIZE - 3);
 }
 

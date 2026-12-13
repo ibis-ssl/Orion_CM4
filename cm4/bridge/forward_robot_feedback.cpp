@@ -21,6 +21,7 @@
 
 #include <boost/array.hpp>
 #include <boost/asio.hpp>
+#include <cstdlib>
 #include <cstring>
 
 #include "robot_feedback_packet.h"
@@ -107,7 +108,9 @@ int main(int argc, char * argv[])
    */
 
   boost::asio::io_service io;
-  boost::asio::serial_port serial(io, SERIAL_PORT);
+  const char *configured_port = std::getenv("ORION_CM4_SERIAL_PORT");
+  const char *serial_port = (configured_port && *configured_port) ? configured_port : SERIAL_PORT;
+  boost::asio::serial_port serial(io, serial_port);
   serial.set_option(boost::asio::serial_port_base::baud_rate(uart_baudrate));
   serial.set_option(boost::asio::serial_port_base::character_size(8 /* data bits */));
   serial.set_option(boost::asio::serial_port_base::parity(boost::asio::serial_port_base::parity::none));
@@ -160,12 +163,14 @@ int main(int argc, char * argv[])
       // char は x86 で符号付き、ARM で符号なし。0x80 以上と比較するので
       // uint8_t へ明示キャストしないと x86 ビルドで常に false になる。
       const uint8_t byte = static_cast<uint8_t>(buf[i]);
-      if (byte == 0xAB && buf_idx == 0) {
+      if (byte == FEEDBACK_SYNC0 && buf_idx < 2) {
         uart_rx_buf[buf_idx] = buf[i];
         buf_idx = 1;
-      } else if (byte == 0xEA && buf_idx == 1) {
+      } else if (buf_idx == 1 && isFeedbackSync1(byte)) {
         uart_rx_buf[buf_idx] = buf[i];
         buf_idx = 2;
+      } else if (buf_idx == 1) {
+        buf_idx = 0;
       } else if (buf_idx >= 2) {
         uart_rx_buf[buf_idx] = buf[i];
         buf_idx++;

@@ -1,7 +1,7 @@
 # このファイルはCM4上の制御用Web APIを担当し、制御プロセスとカメラサーバーを起動・停止する。
 # このファイルは CM4 上の制御用 Web API を担当する。
 # 制御ブリッジ、feedback 転送、カメラサーバーの起動停止をまとめて行う。
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 import subprocess
 import uvicorn
 import socket
@@ -11,7 +11,10 @@ import os
 
 app = FastAPI()
 
-def get_ip_address(ifname='wlan0'):
+network_interface = os.environ.get("ORION_CM4_NETWORK_INTERFACE") or "wlan0"
+
+
+def get_ip_address(ifname=network_interface):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     return socket.inet_ntoa(
         fcntl.ioctl(
@@ -30,11 +33,19 @@ def start_control():
     
     base_dir = os.path.dirname(os.path.abspath(__file__))
     bin_dir = os.path.join(base_dir, "bin")
-    executable_path = os.path.join(bin_dir, "ai_cmd_v2.out")
-    subprocess.Popen([executable_path,"-s","1000000"])
-    
     ip = get_ip_address()
     ip_last = ip.split(".")[-1]
+
+    executable_path = os.path.join(bin_dir, "ai_cmd_v2.out")
+    command = [executable_path, "-s", "1000000"]
+    robot_id = int(ip_last) - 100
+    if not ip.startswith("192.168.20.") or not 0 <= robot_id <= 10:
+        raise HTTPException(503, "The selected network interface has no Orion machine IP")
+    command.extend(["--robot-id", str(robot_id)])
+    serial_port = os.environ.get("ORION_CM4_SERIAL_PORT")
+    if serial_port:
+        command.extend(["--serial-port", serial_port])
+    subprocess.Popen(command)
 
     executable_path = os.path.join(bin_dir, "robot_feedback.out")
     subprocess.Popen([executable_path,"-s","1000000","-n",ip_last])
@@ -43,7 +54,7 @@ def start_control():
     hsv_config_path = os.path.join(base_dir, "runtime", "cam_server_v3_hsv.json")
     env = os.environ.copy()
     env["ORION_CM4_HSV_CONFIG"] = hsv_config_path
-    subprocess.Popen([executable_path,"-n",ip_last], env=env)
+    subprocess.Popen([executable_path, "-n", ip_last, "--mcast-if", network_interface], env=env)
 
     return {"status": "started"}
 
@@ -60,6 +71,6 @@ def get_status():
     return {"running": result.returncode  == 0}
 
 if __name__ == "__main__":
-    wlan0_ip = get_ip_address()
-    print(wlan0_ip)
-    uvicorn.run(app, host=wlan0_ip, port=8000)
+    ip = get_ip_address()
+    print(ip)
+    uvicorn.run(app, host=ip, port=8000)

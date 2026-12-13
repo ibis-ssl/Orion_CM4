@@ -124,6 +124,10 @@ static void testFeedbackCrc(void)
   float pos[2] = {};
   check(decodeFeedbackPosition(frame, sizeof(frame), pos), "feedback CRC valid");
   check(pos[0] == x && pos[1] == y, "feedback position after CRC");
+  frame[1] = 0xEC;
+  check(!isFeedbackPacketValid(frame, sizeof(frame)), "unknown feedback sync rejected");
+  frame[1] = 0xEB;
+  check(decodeFeedbackPosition(frame, sizeof(frame), pos), "4WS feedback same CRC");
   frame[112] ^= 1;
   check(!decodeFeedbackPosition(frame, sizeof(frame), pos), "feedback payload corruption rejected");
   frame[112] ^= 1;

@@ -1,4 +1,5 @@
 # このファイルは共通フィードバックのCRCとUDP同期値による機体判別を検証する。
+import math
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -48,6 +49,19 @@ class CommonFeedbackTest(unittest.TestCase):
         self.assertTrue(four_ws.is_crc_valid)
         self.assertEqual(packet_to_dict(orion)["machine_type"], "orion")
         self.assertEqual(packet_to_dict(four_ws)["machine_type"], "4ws")
+
+    def test_missing_steering_is_an_invalid_axis_on_4ws_only(self) -> None:
+        data = bytearray(make_frame(0xEB))
+        data[100:102] = b"\xff\xff"
+        data[2] = calc_feedback_crc8(data)
+        packet = decode_feedback_packet(bytes(data))
+        self.assertTrue(packet.is_crc_valid)
+        self.assertTrue(math.isnan(packet.steering_angle[0]))
+        self.assertIsNone(packet_to_dict(packet)['steering_angle'][0])
+        self.assertEqual(packet.to_bytes(), bytes(data))
+        data[1] = 0xEA
+        with self.assertRaises(ValueError):
+            decode_feedback_packet(bytes(data))
 
     def test_manual_type_must_match_udp_marker(self) -> None:
         with self.assertRaisesRegex(ValueError, "unexpected feedback sync bytes"):

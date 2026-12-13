@@ -37,6 +37,9 @@ inline void writeTwoByte(uint8_t * cmd, int offset, float value, float range)
 // CONTROL_MODE を 3 にしたうえで対応する args を書くこと。
 inline void applyPolarVelocity(uint8_t * cmd, float r, float theta)
 {
+  // 位置制御の周期出力に4WSの校正・手動許可を引き継がない。
+  constexpr uint8_t pad_flags = (1u << 4) | (1u << 5);
+  cmd[FLAGS] &= (uint8_t)~pad_flags;
   cmd[CONTROL_MODE] = (uint8_t)POLAR_VELOCITY_TARGET_MODE;
   writeTwoByte(cmd, CONTROL_MODE_ARGS + 0, r, 32.767f);
   writeTwoByte(cmd, CONTROL_MODE_ARGS + 2, theta, 32.767f);

@@ -107,7 +107,8 @@ class RobotFeedbackPacket:
                          self.motor_feedback_3, self.local_odom_speed_mvf_x,
                          self.local_odom_speed_mvf_y, self.local_odom_speed_mvf_w)
         for index, angle in enumerate(self.steering_angle):
-            struct.pack_into(">H", data, 100 + 2 * index, encode_steering_angle(angle))
+            raw = 0xFFFF if self.sync1 == UDP_4WS_SYNC1 and math.isnan(angle) else encode_steering_angle(angle)
+            struct.pack_into(">H", data, 100 + 2 * index, raw)
         data[108:112] = bytes(self.temp_steering_motor)
         struct.pack_into("<4f", data, 112, self.vision_based_position_x,
                          self.vision_based_position_y, self.global_odom_speed_x,
@@ -130,9 +131,15 @@ def calc_feedback_crc8(data: bytes) -> int:
     return crc8_atm(data[3:])
 
 
-def decode_robot_feedback_packet(data: bytes) -> RobotFeedbackPacket:
+def decode_robot_feedback_packet(data: bytes, *, allow_missing_steering: bool = False) -> RobotFeedbackPacket:
     if len(data) != PACKET_SIZE:
         raise ValueError(f"packet size must be {PACKET_SIZE}, got {len(data)}")
+
+    def steering(index: int) -> float:
+        raw = struct.unpack_from(">H", data, 100 + 2 * index)[0]
+        if allow_missing_steering and raw == 0xFFFF:
+            return math.nan
+        return decode_steering_angle(raw)
 
     f = lambda offset: struct.unpack_from("<f", data, offset)[0]
     return RobotFeedbackPacket(
@@ -152,8 +159,7 @@ def decode_robot_feedback_packet(data: bytes) -> RobotFeedbackPacket:
         motor_feedback_2=f(80), motor_feedback_3=f(84),
         local_odom_speed_mvf_x=f(88), local_odom_speed_mvf_y=f(92),
         local_odom_speed_mvf_w=f(96),
-        steering_angle=tuple(decode_steering_angle(struct.unpack_from(">H", data, 100 + 2 * i)[0])
-                             for i in range(4)),
+        steering_angle=tuple(steering(i) for i in range(4)),
         temp_steering_motor=tuple(data[108:112]),
         vision_based_position_x=f(112), vision_based_position_y=f(116),
         global_odom_speed_x=f(120), global_odom_speed_y=f(124),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import math
 import socket
 import struct
 from typing import Iterator
@@ -85,11 +86,17 @@ def decode_feedback_packet(data: bytes, machine_type: str = "auto") -> FeedbackP
     elif actual_sync != expected_sync[machine_type]:
         raise ValueError(f"unexpected feedback sync bytes for {machine_type}: {actual_sync.hex()}")
 
-    return decode_robot_feedback_packet(data)
+    return decode_robot_feedback_packet(data, allow_missing_steering=actual_sync == expected_sync["4ws"])
 
 
 def packet_to_dict(packet: FeedbackPacket) -> dict[str, object]:
-    values = asdict(packet)
+    # 未取得の4WS帰還を標準JSONでも扱える値にする。
+    def json_value(value):
+        if isinstance(value, tuple):
+            return tuple(json_value(item) for item in value)
+        return None if isinstance(value, float) and not math.isfinite(value) else value
+
+    values = {key: json_value(value) for key, value in asdict(packet).items()}
     values["machine_type"] = packet.machine_type
     values["sync_valid"] = packet.is_sync_valid
     values["kick_state"] = packet.kick_state

@@ -440,7 +440,8 @@ class FeedbackWindow(QWidget):
             labels["speed"].setText(f"{speeds[wheel]:+9.2f}")
             labels["current"].setText(f"{currents[wheel]:6.1f}")
             labels["temperature"].setText(f"{packet.temp_motor[wheel]:3d}")
-            labels["steering_angle"].setText(f"{packet.steering_angle[wheel]:+9.3f}")
+            angle = packet.steering_angle[wheel]
+            labels["steering_angle"].setText(f"{angle:+9.3f}" if math.isfinite(angle) else "—")
             labels["steering_temperature"].setText(f"{packet.temp_steering_motor[wheel]:3d}")
         self.status_label.setText(f"receiving {packet.machine_type}")
 
