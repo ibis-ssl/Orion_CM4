@@ -445,13 +445,14 @@ class Console(QWidget):
 
     def show_status(self, data):
         fb = data.get("feedback")
-        if bool(fb) != self.fresh:
-            self.write("RX    feedback 受信開始" if fb else "RX    feedback 途絶")
-            if not fb:
+        ready = bool(fb) and fb["machine_type"] == "4ws"
+        if ready != self.fresh:
+            self.write("RX    4WS 受信開始" if ready else "RX    4WS 受信終了")
+            if not ready:
                 self.stop()
-        self.fresh = bool(fb)
+        self.fresh = ready
         if fb:
-            self.state.setText("4WS 受信中" if fb["machine_type"] == "4ws" else "Orion 受信中")
+            self.state.setText("4WS 受信中" if fb["machine_type"] == "4ws" else "Orion 受信中・操作不可")
         else:
             self.state.setText("feedback 待ち" if self.link else "自動接続待ち")
         for label, text in zip(self.metrics, (data.get("hz","—"), display(data.get("rtt")),

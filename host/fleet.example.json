@@ -1,0 +1,6 @@
+{
+  "hosts": [
+    {"machine_no": 0, "profile": "atlas-zero", "ssh_user": "radxa"},
+    {"machine_no": 1, "profile": "orion-cm4", "ssh_user": "ibis"}
+  ]
+}

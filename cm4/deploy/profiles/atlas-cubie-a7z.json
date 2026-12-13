@@ -1,0 +1,5 @@
+{
+  "machine": "atlas", "board": "CubieA7Z",
+  "enabled": false, "startup": null, "camera": null,
+  "interface": null, "serial": null
+}

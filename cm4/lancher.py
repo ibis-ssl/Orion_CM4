@@ -39,6 +39,9 @@ def start_control():
     executable_path = os.path.join(bin_dir, "ai_cmd_v2.out")
     command = [executable_path, "-s", "1000000"]
     robot_id = int(ip_last) - 100
+    expected = os.environ.get("ORION_MACHINE_NO")
+    if expected is not None and str(robot_id) != expected:
+        raise HTTPException(503, "Device number differs from the configured machine")
     if not ip.startswith("192.168.20.") or not 0 <= robot_id <= 10:
         raise HTTPException(503, "The selected network interface has no Orion machine IP")
     command.extend(["--robot-id", str(robot_id)])

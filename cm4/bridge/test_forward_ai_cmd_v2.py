@@ -227,6 +227,22 @@ class ForwardAiCmdV2Test(unittest.TestCase):
         self.assertEqual(frame[CMD_SIZE:UART_PACKET_SIZE - 1], [0] * 7)
         self.assertEqual(frame[UART_PACKET_SIZE - 1], checksum(frame))
 
+    def test_atlas_profile_accepts_manual_and_stops_mode4(self):
+        bridge = self.start(12730, extra_args=["--machine", "atlas"])
+        cmd = build_command(1, POLAR_VELOCITY_TARGET_MODE, flags=0x20)
+        bridge.send_command(cmd)
+        time.sleep(.1)
+        self.assert_passthrough(bridge.frames()[-1], cmd)
+        bridge.send_command(build_command(2, POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE))
+        time.sleep(.1)
+        self.assertTrue(bridge.frames()[-1][FLAGS] & 8)
+
+    def test_orion_stops_atlas_requests(self):
+        bridge = self.start(12740)
+        bridge.send_command(build_command(1, POLAR_VELOCITY_TARGET_MODE, flags=0x10))
+        time.sleep(.1)
+        self.assertEqual(bridge.frames()[-1][FLAGS] & 0x38, 8)
+
     def test_mode3_is_forwarded_unchanged(self):
         bridge = self.start(12420)
         commands = [build_command(c, POLAR_VELOCITY_TARGET_MODE) for c in range(1, 6)]

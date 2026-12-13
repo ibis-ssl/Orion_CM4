@@ -38,6 +38,8 @@ def push_file_one(host, local_path, remote_path):
 
 
 def push_config_fleet(hosts, target, local_path, remote_path=None, *, max_workers=8):
+    if target in ("hsv", "env") and any(h.profile != "orion-cm4" for h in hosts):
+        raise ValueError("HSVとAPI環境設定はOrion CM4専用です")
     if target in MACHINE_SPECIFIC_TARGETS and len(hosts) != 1:
         raise ValueError(
             f"target={target!r} は機体固有ファイルのため、対象を1台に限定してください"

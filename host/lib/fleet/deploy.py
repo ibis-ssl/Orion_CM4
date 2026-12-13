@@ -7,12 +7,14 @@ import json
 import subprocess
 import tempfile
 import time
+import tarfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
 from host.lib.cm4_control_client import fetch_status
-from host.lib.fleet import proxy, ssh
+from host.lib.fleet import inventory, proxy, ssh
+from cm4.deploy.device import DIRECT
 
 REMOTE_REPO_RELATIVE = "Orion_CM4"
 REMOTE_INCOMING_RELATIVE = ".orion_deploy/incoming"
@@ -131,36 +133,56 @@ def _build_version_payload(commit_sha, ref, dirty):
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
-def _verify_reachable(host, attempts=5, delay=1.5):
-    """再起動直後は uvicorn の起動が完了するまで数秒かかりうるため、
-    短いリトライを行ってから Offline を確定させる。"""
-    last = None
-    for _ in range(attempts):
-        last = fetch_status(host.ip, host.control_port, timeout=2.0)
-        if last.get("state") != "Offline":
-            return last
-        time.sleep(delay)
-    return last
+def check_device(client, host):
+    cfg = inventory.deployment_profile(host)
+    text = ssh.sftp_get_text(client, "/etc/ibis-robot/device.json")
+    if not text:
+        raise ValueError("個体設定が未登録です")
+    device = json.loads(text)
+    if not isinstance(device, dict) or (device.get("profile"), device.get("machine_no")) != (host.profile, host.machine_no):
+        raise ValueError("台帳と実機の構成・番号が一致しません")
+    return cfg
+
+
+def service_state(client, host, cfg):
+    if cfg["startup"] == "api":
+        return fetch_status(host.ip, host.control_port)["state"]
+    result = ssh.run(client, "systemctl is-active " + " ".join(DIRECT))
+    states = result.stdout.splitlines()
+    if states == ["active", "active"]:
+        return "Running"
+    if states == ["inactive", "inactive"]:
+        return "Stopped"
+    return "Degraded"
 
 
 def deploy_one(host, archive_path, commit_sha, ref, dirty, *, force=False,
-                rebuild_camera=False, repo_dir=None, local_http_port=None,
-                proxy_remote_port=proxy.DEFAULT_PORT):
-    if not force:
-        current = fetch_status(host.ip, host.control_port)
-        if current.get("state") == "Running":
-            return DeployResult(
-                host=host, ok=True, stage="skip", commit=commit_sha,
-                skipped=True, error="稼働中のためスキップしました(--force で上書き可能)",
-            )
-
+               rebuild_camera=False, repo_dir=None, local_http_port=None,
+               proxy_remote_port=proxy.DEFAULT_PORT, password=None):
     try:
-        client = ssh.connect(host, allow_unknown_host=False)
+        cfg = inventory.deployment_profile(host)
+        client = ssh.connect(host, allow_unknown_host=False, password=password)
     except Exception as exc:
         return DeployResult(host=host, ok=False, stage="connect", commit=commit_sha, error=str(exc))
 
     tunnel = None
     try:
+        try:
+            check_device(client, host)
+            if rebuild_camera and not cfg["camera"]:
+                raise ValueError("カメラ非搭載機への再ビルド指定です")
+            state = service_state(client, host, cfg)
+            if state not in ("Running", "Stopped"):
+                raise ValueError("稼働状態を確認できません: " + state)
+            if state == "Running" and not force:
+                return DeployResult(host, True, "skip", commit_sha, skipped=True, error="稼働中")
+            if password is not None and rebuild_camera:
+                raise ValueError("カメラ再構築には鍵認証を使用してください")
+            with tarfile.open(archive_path) as archive:
+                if "cm4/deploy/install.sh" not in archive.getnames():
+                    raise ValueError("構成別配備に非対応の版です")
+        except Exception as exc:
+            return DeployResult(host, False, "preflight", commit_sha, error=str(exc))
         remote_home = f"/home/{host.ssh_user}"
         remote_repo = f"{remote_home}/{REMOTE_REPO_RELATIVE}"
         remote_tarball = f"{remote_home}/{REMOTE_INCOMING_RELATIVE}/{archive_path.name}"
@@ -195,21 +217,25 @@ def deploy_one(host, archive_path, commit_sha, ref, dirty, *, force=False,
                 return DeployResult(host=host, ok=False, stage="proxy", commit=commit_sha, error=str(exc))
             proxy_url = f"http://127.0.0.1:{proxy_remote_port}"
             update_cmd = f"http_proxy={proxy_url} https_proxy={proxy_url} {update_cmd} --rebuild-camera"
-        update_result = ssh.run(client, update_cmd, timeout=300.0)
+        if password is not None:
+            update_cmd = "SBC_SUDO_STDIN=1 " + update_cmd
+        update_result = ssh.run(client, update_cmd, timeout=300.0, input_line=password)
         if not update_result.ok:
             return DeployResult(host=host, ok=False, stage="build", commit=commit_sha,
                                  error=update_result.stderr.strip() or update_result.stdout.strip())
 
+        expected = "Running" if cfg["startup"] == "direct" else "Stopped"
+        for _ in range(5):
+            if service_state(client, host, cfg) == expected:
+                break
+            time.sleep(1)
+        else:
+            return DeployResult(host, False, "verify", commit_sha, error="更新後の状態異常")
         version_payload = _build_version_payload(commit_sha, ref, dirty)
         ssh.sftp_put_text_atomic(client, version_payload, f"{remote_home}/{REMOTE_VERSION_RELATIVE}")
 
-        verify = _verify_reachable(host)
-        if verify.get("state") == "Offline":
-            return DeployResult(host=host, ok=False, stage="verify", commit=commit_sha,
-                                 error="デプロイ後に status API へ到達できません")
-
         warning = ""
-        if camera_changed and not rebuild_camera:
+        if cfg['camera'] and camera_changed and not rebuild_camera:
             warning = (
                 "cm4/camera/ に変更がありますが --rebuild-camera が未指定のため、"
                 "カメラサーバーのバイナリは更新されていません"
@@ -223,7 +249,13 @@ def deploy_one(host, archive_path, commit_sha, ref, dirty, *, force=False,
 
 
 def deploy_fleet(hosts, *, ref="HEAD", allow_dirty=False, force=False,
-                  rebuild_camera=False, repo_dir=None, max_workers=8):
+                  rebuild_camera=False, repo_dir=None, max_workers=8, password=None):
+    if password is not None and len(hosts) != 1:
+        raise ValueError("パスワード配備は1台ずつ指定してください")
+    for host in hosts:
+        cfg = inventory.deployment_profile(host)
+        if rebuild_camera and not cfg["camera"]:
+            raise ValueError("カメラ非搭載機が含まれています")
     archive_path, commit_sha, dirty = build_archive(ref, allow_dirty, repo_dir)
 
     # --rebuild-camera 時、PC 側の HTTP プロキシは全ホストで 1 つ共有する
@@ -240,7 +272,7 @@ def deploy_fleet(hosts, *, ref="HEAD", allow_dirty=False, force=False,
                 executor.submit(
                     deploy_one, host, archive_path, commit_sha, ref, dirty,
                     force=force, rebuild_camera=rebuild_camera, repo_dir=repo_dir,
-                    local_http_port=local_http_port,
+                    local_http_port=local_http_port, password=password,
                 ): host
                 for host in hosts
             }

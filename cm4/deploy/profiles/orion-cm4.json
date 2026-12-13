@@ -1,0 +1,5 @@
+{
+  "machine": "orion", "board": "Raspberry Pi Compute Module 4",
+  "enabled": true, "startup": "api", "camera": true,
+  "interface": "wlan0", "serial": "/dev/serial0"
+}

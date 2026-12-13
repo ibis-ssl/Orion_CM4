@@ -42,3 +42,4 @@ include = ["host*", "cm4*"]
 
 [tool.setuptools.package-data]
 "cm4.camera" = ["default_hsv_config.json"]
+"cm4.deploy" = ["profiles/*.json", "systemd/*"]

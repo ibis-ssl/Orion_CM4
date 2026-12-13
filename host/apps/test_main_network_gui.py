@@ -11,7 +11,7 @@ from host.lib.feedback.packet import calc_feedback_crc8
 
 def feedback(counter):
     data = bytearray(128)
-    data[:2] = b"\xab\xea"
+    data[:2] = b"\xab\xeb"
     data[3] = counter
     data[100:104] = b"\xff\xff\x7f\xff"
     data[2] = calc_feedback_crc8(data)
@@ -43,6 +43,15 @@ class NetworkGuiTest(unittest.TestCase):
             frame[1] = sync
             self.link.receive(frame, self.robot, 10)
             self.assertEqual(self.link.status(10)["feedback"]["machine_type"], expected)
+
+    def test_orion_cannot_enable_atlas_commands(self):
+        frame = feedback(1)
+        frame[1] = 0xEA
+        self.link.receive(frame, self.robot, 10)
+        cmd = bytearray(64)
+        cmd[22:24] = bytes([16, 3])
+        self.link.update(dict(action="start", rate=50, body=cmd), 10)
+        self.assertEqual(self.link.command[22:24], bytes([8, 3]))
 
     def test_echo_and_stop(self):
         self.link.receive(feedback(200), self.robot, 10)

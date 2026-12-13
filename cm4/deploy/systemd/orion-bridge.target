@@ -1,0 +1,8 @@
+[Unit]
+Description=Robot $number UART bridges
+Wants=orion-feedback.service orion-command.service
+Conflicts=control_server.service
+After=control_server.service
+
+[Install]
+WantedBy=multi-user.target

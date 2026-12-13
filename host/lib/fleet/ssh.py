@@ -75,8 +75,11 @@ def connect(host, *, password=None, key_filename=None, timeout=10.0, allow_unkno
     return client
 
 
-def run(client, command, *, timeout=60.0):
+def run(client, command, *, timeout=60.0, input_line=None):
     stdin, stdout, stderr = client.exec_command(command, timeout=timeout)
+    if input_line is not None:
+        stdin.write(input_line + "\n")
+        stdin.flush()
     stdin.close()
     exit_status = stdout.channel.recv_exit_status()
     return CommandResult(

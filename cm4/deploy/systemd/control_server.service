@@ -1,0 +1,17 @@
+[Unit]
+Description=Orion control API
+After=network-online.target
+Wants=network-online.target
+Conflicts=orion-bridge.target orion-command.service orion-feedback.service
+
+[Service]
+User=$user
+WorkingDirectory=$root
+EnvironmentFile=-$home/.orion_deploy/env
+ExecStartPre=/usr/bin/python3 $root/cm4/deploy/device.py check $profile $number
+ExecStart=/usr/bin/env ORION_CM4_NETWORK_INTERFACE=$interface ORION_CM4_SERIAL_PORT=$serial ORION_MACHINE_NO=$number /usr/bin/python3 $root/cm4/lancher.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

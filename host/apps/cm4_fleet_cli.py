@@ -27,6 +27,7 @@ def build_parser():
 
     status_parser = subparsers.add_parser("status", help="fleet status (running state + deployed commit)")
     _add_target_args(status_parser)
+    status_parser.add_argument("--ask-password", action="store_true", help="単一機のSSHパスワードを入力")
 
     bootstrap_parser = subparsers.add_parser("bootstrap", help="deploy this PC's SSH public key")
     _add_target_args(bootstrap_parser)
@@ -36,6 +37,7 @@ def build_parser():
     _add_target_args(deploy_parser)
     deploy_parser.add_argument("--ref", default="HEAD", help="デプロイする git ref(デフォルト: HEAD)")
     deploy_parser.add_argument("--allow-dirty", action="store_true", help="未コミットの変更を許可する")
+    deploy_parser.add_argument("--ask-password", action="store_true", help="単一機のSSHとsudoの共通パスワードを入力")
     deploy_parser.add_argument("--force", action="store_true", help="稼働中でも上書きする")
     deploy_parser.add_argument(
         "--rebuild-camera", action="store_true",
@@ -74,9 +76,9 @@ def main():
 def _dispatch(args):
     if args.subcommand == "status":
         hosts = _resolve_hosts(args)
-        for row in fleet_status(hosts):
+        for row in fleet_status(hosts, password=ssh.get_password() if args.ask_password else None):
             commit = row["commit"][:12] if row["commit"] else "-"
-            print(f"machine_no={row['machine_no']} ip={row['ip']}: {row['state']} commit={commit}")
+            print(f"machine_no={row['machine_no']} ip={row['ip']} profile={row['profile']}: {row['state']} commit={commit}")
         return
 
     if args.subcommand == "bootstrap":
@@ -99,6 +101,7 @@ def _dispatch(args):
             ref=args.ref,
             allow_dirty=args.allow_dirty,
             force=args.force,
+            password=ssh.get_password() if args.ask_password else None,
             rebuild_camera=args.rebuild_camera,
         )
         print(report.format_results(results, title=f"デプロイ結果 (ref={args.ref}):"))

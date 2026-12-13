@@ -1,0 +1,623 @@
+<!doctype html>
+<!-- 4WS Mainのネットワークデバッグ画面。操作と帰還をブラウザ内で模擬する。 -->
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'">
+<title>4WS Main | ネットワークデバッグ モックアップ</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#17283c;--muted:#596c81;--line:#d9e0e8;--teal:#007d71;--blue:#205cd6}
+body{margin:0;background:#eff3f7;color:var(--ink);font:14px "Yu Gothic UI",Meiryo,sans-serif}
+button,input,select{font:inherit;color:inherit;border:1px solid #c9d3de;background:white;border-radius:6px;padding:7px 11px;min-width:0}
+button,select,input[type=range],input[type=checkbox]{cursor:pointer}
+button{font-weight:600;white-space:nowrap}
+button:hover:not(:disabled){filter:brightness(.95)}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #69a4ff}
+input[type=range],input[type=checkbox]{accent-color:var(--blue);padding:0;margin:0}
+input[type=range]{width:100%}
+input[type=number]{font:14px Consolas,monospace;text-align:right;padding:6px;width:83px}
+header{background:#13273d;color:white}
+.row,header>div,.bar,.head,footer{display:flex;align-items:center;gap:12px}
+header>div,main{max-width:1510px;margin:auto;padding:0 26px}
+header>div{height:62px}
+header b{font-size:20px;letter-spacing:.4px}
+header .title{border-left:1px solid #506076;color:#d5e1ed;padding-left:16px;font-size:15px}
+.push{margin-left:auto}
+.demo{color:#ffe2a3;background:#443b30;border:1px solid #78623f;border-radius:5px;padding:4px 10px;font-weight:600}
+.bar{padding:16px 0;flex-wrap:wrap}
+.bar label,.small,.unit,th,footer{color:var(--muted);font-size:13px}
+.bar label{display:flex;align-items:center;gap:8px}
+.mono,td,.metric strong,.logline,.value{font-family:Consolas,"Yu Gothic UI",monospace;font-variant-numeric:tabular-nums}
+.status{color:var(--teal);font-weight:700}
+.status:before,.dot{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;background:currentColor}
+.offline{color:#78889a}
+.layout{display:grid;grid-template-columns:minmax(410px, .94fr) minmax(550px,1.42fr);gap:16px}
+section{background:white;border:1px solid var(--line);border-radius:10px;box-shadow:0 2px 3px #142f4905;min-width:0}
+.head{padding:14px 18px;border-bottom:1px solid #e6ebf1;height:56px}
+h2,h3{margin:0;font-size:16px;font-weight:700}
+h3{font-size:14px}
+.body{padding:16px 18px}
+.tabs{display:flex;padding:3px;gap:3px;background:#edf1f6;border-radius:7px}
+.tabs button{flex:1;border:0;background:none;color:var(--muted)}
+.tabs .active{background:white;color:#184fad;box-shadow:0 1px 4px #122b4820}
+.control{display:flex;flex-direction:column}
+.control .body{display:flex;flex-direction:column;flex:1;gap:15px}
+.panel{flex:1;display:flex;flex-direction:column;justify-content:center;gap:13px}
+[hidden]{display:none!important}
+.polar{display:grid;grid-template-columns:minmax(160px,1fr) minmax(175px,1fr);align-items:center;gap:16px}
+canvas{display:block;width:100%}
+#pad{aspect-ratio:1;touch-action:none;cursor:crosshair;max-width:254px;justify-self:center}
+.setting{display:grid;grid-template-columns:1fr auto;gap:6px;align-items:center;margin:9px 0}
+.setting input[type=range]{grid-column:1/-1}
+.setting label{font-size:13px;font-weight:600}
+.setting .unit{margin-left:5px;display:inline-block;min-width:22px}
+.setting input[type=number]{width:76px}
+.wheel{display:grid;grid-template-columns:34px 1fr 1fr;align-items:center;gap:12px}
+.wheel .setting{margin:0}
+.flag{border-top:1px solid var(--line);padding-top:14px;display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.flag label{display:flex;align-items:center;gap:6px;font-weight:600}
+.flag input[type=checkbox]{width:17px;height:17px}
+.buttons{display:grid;grid-template-columns:1.5fr 1fr;gap:9px}
+.dummy{border-top:1px solid var(--line);padding-top:10px}
+.inputs{display:grid;grid-template-columns:repeat(auto-fit,minmax(133px,1fr));gap:7px 10px;margin-top:8px}
+.inputs label{display:flex;align-items:center;justify-content:space-between;gap:3px;color:var(--muted);font-size:12px}
+.inputs input[type=number]{width:68px;padding:5px 2px}
+summary{cursor:pointer;color:#375b82;font-size:13px}
+.packet{margin-top:16px;padding:12px 18px}
+.hexline{display:flex;flex-wrap:wrap;row-gap:8px;margin-top:11px}
+.region{padding:0 12px;border-left:1px solid #d6dee8;min-width:0}
+.region:first-child{padding-left:0;border:0}
+.region span{display:block;font-size:12px;color:#62758b;margin-bottom:3px}
+.region code{font:14px Consolas,monospace;word-spacing:2px}
+.reserved code{color:#8694a5}
+.region:hover{background:#eef4fe}
+.buttons button{padding:11px 5px}
+.primary{background:#205cd6;border-color:#205cd6;color:white}
+.stop{background:#fff1f1;border-color:#eda4a4;color:#b62833}
+.feedback .body{padding-top:14px}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.metric{padding-left:16px;border-left:1px solid var(--line)}
+.metric:first-child{border:0;padding-left:0}
+.metric strong{display:inline-block;font-size:25px;margin:4px 4px 0 0;line-height:1.2}
+.plotbar{margin:18px 0 7px}
+.legend{font:13px Consolas,monospace;display:flex;gap:12px}
+#chart{height:168px}
+table{width:100%;border-collapse:collapse;text-align:right;margin-top:10px;white-space:nowrap}
+th,td{padding:8px 9px;border-bottom:1px solid #e6ebf1;font-weight:400}
+th{background:#f4f7fa;font-size:12px}
+th:first-child,td:first-child{text-align:left}
+td:first-child{font-weight:700}
+tr:last-child td{border:0}
+.log{margin-top:16px}
+.log .head{height:46px}
+.log button,.link{border:none;background:transparent;padding:4px;color:#285eac;font-size:13px}
+#lines{height:116px;overflow:auto;padding:6px 18px}
+.logline{display:grid;grid-template-columns:110px 55px 1fr;padding:4px 0;font-size:13px;line-height:18px}
+.logline time{color:var(--muted)}
+.logline b{color:var(--blue)}
+.logline .rx{color:var(--teal)}
+footer{padding:10px 2px 15px;flex-wrap:wrap}
+@media(max-width:1050px){.layout{grid-template-columns:1fr}.polar{grid-template-columns:.8fr 1fr}.bar{gap:8px}.head{height:auto}.feedback{grid-row:2}}
+@media(max-width:620px){main,header>div{padding:0 10px}header .title{display:none}.polar{grid-template-columns:1fr}.metrics{grid-template-columns:1fr 1fr}.metric{border:none;padding:0}.wheel{grid-template-columns:26px 1fr 1fr;gap:5px}.setting{display:flex;flex-wrap:wrap}.body,.feedback .body{padding:12px}.tablewrap{overflow:auto}.logline{grid-template-columns:90px 42px 1fr;font-size:11px}.bar .push{margin-left:0}.head,.plotbar{flex-wrap:wrap}}
+@media(min-width:1051px){
+  main{display:grid;grid-template-columns:minmax(410px,.94fr) minmax(550px,1.42fr);column-gap:16px}
+  .layout{display:contents}
+  .bar,.packet,footer{grid-column:1/-1}
+  .control{grid-area:2/1/4/2}
+  .feedback{grid-area:2/2}
+  .controller{grid-area:3/2;margin-top:12px}
+  .log{grid-column:1/-1;margin-top:12px}
+  #lines{height:88px}
+  .control .body{gap:10px}
+  .head{height:48px}
+  #pad{max-width:210px}
+  #chart{height:138px}
+  th,td{padding-block:6px}
+  .plotbar{margin-top:10px}
+  .packet{margin-top:12px}
+}
+.controller{padding:12px 18px}
+.controller .row{flex-wrap:wrap;gap:8px}
+.controller select{max-width:100%;font-size:12px;padding:4px 8px}
+#device{flex:1;min-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.padreadings{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px;margin:9px 0}
+.stick{display:flex;align-items:center;gap:9px;font-size:12px}
+.stick output{display:block;white-space:pre;font:12px/16px Consolas,monospace}
+.axes{width:50px;height:50px;position:relative;border-radius:50%;border:1px solid #bccbdd;background:linear-gradient(#d7e0eb,#d7e0eb) center/1px 100% no-repeat,linear-gradient(#d7e0eb,#d7e0eb) center/100% 1px no-repeat,#f5f8fc}
+.axes i{position:absolute;left:50%;top:50%;width:9px;height:9px;transform:translate(-50%,-50%);background:var(--blue);border-radius:50%}
+.triggers{flex:1;min-width:130px}
+.triggers label{display:flex;gap:8px;align-items:center;font:13px/23px Consolas,monospace}
+.triggers progress{flex:1;width:64px;height:10px;accent-color:var(--teal)}
+.triggers output{width:4ch;text-align:right}
+#keys{display:flex;flex-wrap:wrap;gap:4px}
+#keys span{flex:1 0 auto;min-width:25px;text-align:center;color:#52677f;background:#f4f7fa;border:1px solid #dae2ec;border-radius:4px;padding:3px 5px;font-size:12px}
+#keys .pressed{background:var(--blue);border-color:var(--blue);color:white}
+</style>
+<header><div>
+  <b>4WS Main</b><span class="title">ネットワークデバッグ</span>
+  <span class="push demo">モックアップ ／ 実機通信なし</span>
+</div></header>
+<main>
+  <div class="bar">
+    <label>機体 ID <select id="robot"></select></label>
+    <span id="target" class="mono"></span>
+    <label>PC 側 IP <select id="nic"><option>自動選択</option><option>192.168.20.155</option><option>192.168.20.176</option></select></label>
+    <label>UDP ポート <input id="port" type="number" min="1" max="65535" value="12345"></label>
+    <span class="push status" id="state">模擬接続中</span><button id="connect">切断</button>
+  </div>
+  <div class="layout">
+    <section class="control">
+      <div class="head"><h2>上位指令</h2><span class="push small" id="sending">送信待機</span></div>
+      <div class="body">
+        <div class="tabs"><button class="active" id="mode3">3　極座標速度</button><button id="mode5">5　4輪速度・操舵角</button></div>
+        <div class="panel" id="polarPanel">
+          <div class="polar"><canvas id="pad" aria-label="速度と方向をドラッグで指定"></canvas><div id="polarFields"></div></div>
+        </div>
+        <div class="panel" id="wheelPanel" hidden></div>
+        <div class="row"><span class="small" id="hint">パッドをドラッグして速度と方向を指定</span><button class="push link" id="zero">ゼロに戻す</button></div>
+        <div class="dummy">
+          <div class="row"><h3>Vision</h3><span class="small">X・Y・θ は 0 固定</span><label class="push"><input id="vision" type="checkbox" checked> 検出あり</label></div>
+          <div class="inputs" id="visionFields"></div>
+        </div>
+        <details><summary>共通設定　速度制限・補機</summary><div class="inputs" id="commonFields"></div></details>
+        <div class="flag">
+          <label><input id="stopBit" type="checkbox" checked>停止ビット</label>
+          <label class="push">送信レート <select id="rate"><option>10</option><option selected>50</option><option>100</option><option>200</option></select> Hz</label>
+        </div>
+        <div class="buttons"><button class="primary" id="stream">連続送信</button><button class="stop" id="stop">■ 停止</button></div>
+      </div>
+    </section>
+    <section class="feedback">
+      <div class="head"><h2>フィードバック</h2><span class="push small mono" id="group"></span></div>
+      <div class="body">
+        <div class="metrics">
+          <div class="metric"><div class="small">受信レート</div><strong id="hz">125</strong><span class="unit">Hz</span></div>
+          <div class="metric"><div class="small">往復時間</div><strong id="rtt">—</strong><span class="unit">ms</span></div>
+          <div class="metric"><div class="small">バッテリー</div><strong id="battery">24.3</strong><span class="unit">V</span></div>
+          <div class="metric"><div class="small">CRC エラー</div><strong id="errors">0</strong><span class="unit">件</span></div>
+        </div>
+        <div class="row plotbar"><h3>駆動モーター回転数 <span class="unit">[rps]</span></h3><div class="legend push" id="legend"></div></div>
+        <canvas id="chart" aria-label="4輪の回転数の直近10秒間の推移"></canvas>
+        <div class="tablewrap"><table>
+          <thead><tr><th>車輪</th><th>回転 [rps]</th><th>電流 [A]</th><th>操舵角 [°]</th><th>駆動 [°C]</th><th>操舵 [°C]</th></tr></thead>
+          <tbody id="wheels"></tbody>
+        </table></div>
+      </div>
+    </section>
+    <section class="controller">
+      <div class="row">
+        <h2>コントローラー入力</h2>
+        <span id="device" class="small"></span>
+        <select id="padSource" aria-label="コントローラーの入力元"><option value="live">実入力</option><option value="demo">デモ入力</option></select>
+      </div>
+      <div class="padreadings">
+        <div class="stick"><div class="axes"><i></i></div><div><b>左スティック</b><output></output></div></div>
+        <div class="stick"><div class="axes"><i></i></div><div><b>右スティック</b><output></output></div></div>
+        <div class="triggers">
+          <label>L2 <progress max="1" value="0"></progress><output></output></label>
+          <label>R2 <progress max="1" value="0"></progress><output></output></label>
+        </div>
+      </div>
+      <div id="keys"></div>
+    </section>
+  </div>
+  <section class="packet">
+    <div class="row"><h2>送信パケット</h2><span class="small mono">UDP　65 B　HEX</span><span id="hexState" class="push small"></span></div>
+    <div id="commonHex" class="hexline"></div>
+    <div id="argsHex" class="hexline"></div>
+  </section>
+  <section class="log">
+    <div class="head"><h2>送受信ログ</h2><span class="small mono" id="counters"></span><button class="push" id="pause">表示を一時停止</button><button id="clear">クリア</button></div>
+    <div id="lines"></div>
+  </section>
+  <footer><span id="summary"></span><span class="push">Esc で送信停止</span></footer>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const colors = ['#245ed5','#008575','#c26b0c','#8650bc'];
+const fields = {};
+let connected = true, streaming = false, paused = false, mode = 3;
+let counter = 0, echo = null, packetCount = 0, commandTime = 0, lastLog = 0;
+let active = false, generation = 0, lastTick = performance.now();
+let speeds = [0,0,0,0], angles = [0,0,0,0];
+const historyData = [];
+const messages = [];
+for (let i=0; i<=10; i++) el('robot').add(new Option(i,i));
+
+function dummy(parent,id,label,value,min,max,step=1){
+  const field=document.createElement('label');
+  field.textContent=label;
+  const input=document.createElement('input');
+  Object.assign(input,{type:'number',id,min,max,step,value});
+  input.onchange=()=>{input.value=bounded(id);preview()};
+  field.append(input);
+  el(parent).append(field);
+}
+function bounded(id){
+  const input=el(id);
+  const value=Math.round(Number(input.value)/Number(input.step))*Number(input.step);
+  return Math.min(Number(input.max),Math.max(Number(input.min),Number(value.toFixed(3))));
+}
+dummy('visionFields','latency','遅延 [ms]',18,0,65535);
+dummy('visionFields','age','経過 [ms]',5,0,65535);
+dummy('commonFields','accel','加速 [m/s²]',3,0,32.767,.001);
+dummy('commonFields','limit','速度 [m/s]',5,0,32.767,.001);
+dummy('commonFields','omega','角速 [rad/s]',6,0,32.767,.001);
+dummy('commonFields','kick','キック [%]',0,0,100,5);
+dummy('commonFields','dribble','ドリブル [%]',0,0,100,5);
+el('commonFields').insertAdjacentHTML('beforeend','<label><input type="checkbox" id="chip">チップ</label>');
+
+// UDP先頭にカウンタを複製する。以下のオフセットは64 Bの指令本体を基準にする。
+function encodePacket(sequence){
+  const packet=new Uint8Array(65);
+  const body=new DataView(packet.buffer,1);
+  function fixed(offset,value,range=32.767){
+    const fraction=Math.max(-1,Math.min(1,value/range));
+    body.setUint16(offset,Math.trunc(32767*fraction+32767));
+  }
+  packet[0]=sequence;
+  body.setUint8(1,sequence);
+  fixed(2,0);fixed(4,0);fixed(6,0,180);
+  fixed(8,read('heading'),180);
+  body.setUint8(10,bounded('kick')/5);
+  body.setUint8(11,bounded('dribble')/5);
+  fixed(12,bounded('accel'));fixed(14,bounded('limit'));fixed(16,bounded('omega'));
+  body.setUint16(18,bounded('latency'));
+  body.setUint16(20,bounded('age'));
+  body.setUint8(22,Number(el('vision').checked)|(el('chip').checked?2:0)|(el('stopBit').checked?8:0));
+  body.setUint8(23,mode);
+  if(mode===3){
+    fixed(24,read('speed'));
+    fixed(26,read('direction')*Math.PI/180);
+    fixed(32,0);fixed(34,0);fixed(36,0);
+  }else{
+    // 4WS MainFWのmode 5は速度と操舵角を輪ごとに4バイトずつ格納する。
+    for(let i=0;i<4;i++){
+      body.setUint16(24+4*i,32767+Math.round(read('v'+i)*1000));
+      fixed(26+4*i,read('a'+i),1800);
+    }
+  }
+  return packet;
+}
+function regions(container,groups){
+  container.replaceChildren();
+  for(const [start,end,label] of groups){
+    const region=document.createElement('div');
+    region.className='region'+(label==='予約'?' reserved':'');
+    const title=document.createElement('span');
+    title.textContent=label+'　'+start+'–'+end;
+    const bytes=document.createElement('code');
+    bytes.dataset.start=start;
+    bytes.dataset.end=end;
+    region.append(title,bytes);
+    container.append(region);
+  }
+}
+regions(el('commonHex'),[[0,2,'番号・ヘッダ・番号'],[3,8,'Vision X / Y / 方位'],[9,10,'目標方位'],
+  [11,12,'補機'],[13,18,'加速 / 速度 / 角速'],[19,22,'遅延 / 経過'],[23,24,'フラグ / モード']]);
+function layoutArgs(){
+  regions(el('argsHex'),mode===3?
+    [[25,28,'速度 / 方向'],[29,32,'予約'],[33,38,'目標 X / Y / 終端速度'],[39,64,'予約']]:
+    [[25,28,'G0 速度 / 操舵'],[29,32,'G1 速度 / 操舵'],[33,36,'G2 速度 / 操舵'],[37,40,'G3 速度 / 操舵'],[41,64,'予約']]);
+}
+function showPacket(sent){
+  const packet=encodePacket(counter);
+  el('hexState').textContent=(sent?'模擬送信済み':'プレビュー')+'　#'+packet[0];
+  const hex=Array.from(packet,b=>b.toString(16).toUpperCase().padStart(2,'0'));
+  for(const code of document.querySelectorAll('.region code')){
+    code.textContent=hex.slice(Number(code.dataset.start),Number(code.dataset.end)+1).join(' ');
+  }
+}
+function preview(){showPacket(false)}
+
+function setting(parent,key,name,unit,min,max,step) {
+  const item = document.createElement('div');
+  item.className = 'setting';
+  item.innerHTML = '<label for="'+key+'">'+name+'</label><div><input type="number" id="'+key+'"><span class="unit">'+unit+'</span></div><input type="range" aria-label="'+name+'">';
+  const [number,slider] = item.querySelectorAll('input');
+  for (const input of [number,slider]) Object.assign(input,{min,max,step,value:0});
+  fields[key] = {number,slider};
+  slider.oninput = () => {number.value=slider.value; drawPad()};
+  number.oninput = () => {slider.value=number.value || 0; drawPad()};
+  number.onchange = () => {number.value=slider.value};
+  parent.append(item);
+}
+function read(key) {return Number(fields[key].slider.value)}
+function set(key,value) {
+  fields[key].slider.value=value;
+  fields[key].number.value=fields[key].slider.value;
+}
+setting(el('polarFields'),'speed','並進速度','m/s',0,5,.01);
+setting(el('polarFields'),'direction','進行方向','°',-180,180,1);
+setting(el('polarFields'),'heading','目標方位','°',-180,180,1);
+for(let i=0;i<4;i++) {
+  const row=document.createElement('div');
+  row.className='wheel';
+  row.innerHTML='<b style="color:'+colors[i]+'">G'+i+'</b>';
+  setting(row,'v'+i,'周速度','m/s',-5,5,.01);
+  setting(row,'a'+i,'操舵角','°',-1800,1800,1);
+  el('wheelPanel').append(row);
+  const tag='<span style="color:'+colors[i]+'"><i class="dot"></i>G'+i+'</span>';
+  el('legend').insertAdjacentHTML('beforeend',tag);
+  el('wheels').insertRow().insertCell().innerHTML=tag;
+  for(let j=0;j<5;j++) el('wheels').rows[i].insertCell();
+}
+function surface(id) {
+  const canvas=el(id), scale=devicePixelRatio;
+  const w=canvas.clientWidth, h=canvas.clientHeight;
+  canvas.width=Math.round(w*scale);
+  canvas.height=Math.round(h*scale);
+  const ctx=canvas.getContext('2d');
+  ctx.scale(scale,scale);
+  ctx.font='12px Consolas, monospace';
+  ctx.fillStyle='#64768b';
+  return {ctx,w,h};
+}
+function drawPad() {
+  if(mode!==3) return;
+  const {ctx,w,h}=surface('pad');
+  const radius=w/2-21;
+  if(radius<=0) return;
+  ctx.translate(w/2,h/2);
+  ctx.textAlign='center';
+  ctx.textBaseline='middle';
+  ctx.strokeStyle='#c9d6e6';
+  for(let i=5;i>0;i--) {
+    ctx.beginPath(); ctx.arc(0,0,radius*i/5,0,Math.PI*2);
+    if(i===5){ctx.fillStyle='#f4f8fd';ctx.fill()}
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.moveTo(0,-radius);ctx.lineTo(0,radius);
+  ctx.moveTo(-radius,0);ctx.lineTo(radius,0);ctx.stroke();
+  ctx.fillStyle='#566b84';
+  ctx.fillText('+X',0,-radius-11);ctx.fillText('−X',0,radius+12);
+  ctx.fillText('+Y',-radius-11,0);ctx.fillText('−Y',radius+11,0);
+  ctx.rotate(-read('direction')*Math.PI/180);
+  const y=-read('speed')*radius/5;
+  ctx.lineWidth=3;ctx.strokeStyle='#205cd6';
+  ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(0,y);ctx.stroke();
+  ctx.fillStyle='#205cd6';ctx.beginPath();ctx.arc(0,y,7,0,Math.PI*2);ctx.fill();
+}
+function drag(e) {
+  const box=el('pad').getBoundingClientRect();
+  const x=box.width/2+box.left-e.clientX, y=box.height/2+box.top-e.clientY;
+  set('speed',5*Math.hypot(x,y)/(box.width/2-21));
+  set('direction',Math.atan2(x,y)*180/Math.PI);
+  drawPad();
+  preview();
+}
+el('pad').onpointerdown=e=>{el('pad').setPointerCapture(e.pointerId);drag(e)};
+el('pad').onpointermove=e=>{if(el('pad').hasPointerCapture(e.pointerId))drag(e)};
+function drawChart() {
+  const {ctx,w,h}=surface('chart');
+  const x=i=>36+(w-54)*i/100;
+  const y=v=>9+(h-34)*(.5-v/100);
+  ctx.strokeStyle='#e0e6ee';
+  ctx.textAlign='right';
+  for(const v of [-50,-25,0,25,50]){
+    ctx.fillText(v,28,y(v)+4);
+    ctx.beginPath();ctx.moveTo(x(0),y(v));ctx.lineTo(x(100),y(v));ctx.stroke();
+  }
+  ctx.textAlign='center';
+  for(let i=0;i<=100;i+=20){
+    ctx.fillText((i/10-10)+' s',x(i),h-4);
+    ctx.beginPath();ctx.moveTo(x(i),y(50));ctx.lineTo(x(i),y(-50));ctx.stroke();
+  }
+  colors.forEach((color,j)=>{
+    ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();
+    historyData.forEach((values,i)=>ctx.lineTo(x(101-historyData.length+i),y(values[j])));
+    ctx.stroke();
+  });
+}
+function log(kind,text) {
+  const stamp=new Date().toTimeString().slice(0,8)+'.'+String(new Date().getMilliseconds()).padStart(3,'0');
+  messages.unshift({stamp,kind,text});
+  if(messages.length>150) messages.pop();
+  if(!paused) renderLog();
+}
+function renderLog() {
+  el('lines').replaceChildren();
+  for(const {stamp,kind,text} of messages){
+    const row=document.createElement('div');
+    row.className='logline';
+    row.innerHTML='<time>'+stamp+'</time><b class="'+(kind==='RX'?'rx':'')+'">'+kind+'</b><span></span>';
+    row.lastChild.textContent=text;
+    el('lines').append(row);
+  }
+}
+function refresh() {
+  const id=Number(el('robot').value);
+  el('target').textContent='192.168.20.'+(100+id);
+  el('group').textContent='224.5.20.'+(100+id)+' : '+(50100+id);
+  el('state').textContent=connected?'模擬接続中':'切断中';
+  el('state').classList.toggle('offline',!connected);
+  el('connect').textContent=connected?'切断':'模擬接続';
+  for(const id of ['robot','port','nic'])el(id).disabled=connected;
+  el('stream').disabled=!connected||streaming;
+  el('stop').disabled=!connected;
+  el('stream').textContent=streaming?'連続送信中':'連続送信';
+  el('sending').textContent=streaming?'連続送信中 ・ '+el('rate').value+' Hz':'送信待機';
+  el('hz').textContent=connected?'125':'—';
+  el('battery').textContent=connected?'24.3':'—';
+  el('errors').textContent=connected?'0':'—';
+  el('summary').textContent=connected?'模擬データ　｜　PC → ZERO → Main　65 B / 72 B　　Main → PC　128 B':'接続先を選択してください';
+}
+function transmit(stopped) {
+  if(!connected)return;
+  const now=performance.now();
+  const elapsed=streaming?Math.max(1,Math.round((now-commandTime)*Number(el('rate').value)/1000)):1;
+  commandTime=now;
+  counter=(counter+elapsed)%256;
+  showPacket(true);
+  const seq=counter, session=generation;
+  active=!stopped;
+  const report=!streaming||now-lastLog>500;
+  const delay=16+Math.random()*8;
+  if(report){
+    lastLog=now;
+    log('TX','#'+seq+'　mode '+mode+'　'+(stopped?'STOP':mode===3?read('speed')+' m/s　'+read('direction')+'°':'4輪個別指令'));
+  }
+  setTimeout(()=>{
+    if(!connected||session!==generation)return;
+    echo=seq;
+    el('rtt').textContent=delay.toFixed(1);
+    if(report) log('RX','#'+seq+'　指令番号一致　CRC OK　'+delay.toFixed(1)+' ms');
+  },delay);
+}
+function stop() {
+  const wasStreaming=streaming;
+  streaming=false;
+  generation++;
+  el('stopBit').checked=true;
+  if(wasStreaming)transmit(true);
+  else preview();
+  refresh();
+}
+function resetValues(){
+  for(const key in fields)set(key,0);
+  drawPad();
+  preview();
+}
+el('zero').onclick=resetValues;
+el('stop').onclick=stop;
+document.querySelector('.control').addEventListener('input',preview);
+el('stream').onclick=()=>{
+  commandTime=performance.now();
+  lastLog=-Infinity;streaming=true;
+  transmit(el('stopBit').checked);refresh();
+};
+el('rate').onchange=refresh;
+el('stopBit').onchange=()=>{if(streaming&&el('stopBit').checked)stop()};
+for(const m of [3,5])el('mode'+m).onclick=()=>{
+  if(m===mode)return;
+  if(streaming||active)stop();
+  mode=m;el('polarPanel').hidden=m!==3;el('wheelPanel').hidden=m!==5;
+  el('hint').textContent=m===3?'パッドをドラッグして速度と方向を指定':'G0〜G3 の周速度と操舵角を個別に指定';
+  for(const n of [3,5])el('mode'+n).classList.toggle('active',m===n);
+  layoutArgs();preview();
+  drawPad();
+};
+el('connect').onclick=()=>{
+  if(!connected&&(!el('port').value||!el('port').reportValidity()))return;
+  if(connected&&(streaming||active))stop();
+  generation++;connected=!connected;
+  packetCount=counter=0;echo=null;active=false;
+  speeds.fill(0);angles.fill(0);historyData.length=0;
+  el('rtt').textContent='—';el('stopBit').checked=true;
+  refresh();preview();tick();log('SYS',connected?'模擬接続　'+el('target').textContent+':'+el('port').value:'切断しました');
+};
+el('robot').onchange=refresh;
+el('pause').onclick=()=>{
+  paused=!paused;el('pause').textContent=paused?'表示を再開':'表示を一時停止';
+  if(!paused)renderLog();
+};
+el('clear').onclick=()=>{messages.length=0;renderLog()};
+window.onkeydown=e=>{if(e.key==='Escape'&&connected)stop()};
+window.onblur=()=>{if(streaming)stop()};
+window.onresize=()=>{drawPad();drawChart()};
+function tick(){
+  const now=performance.now();
+  const dt=now-lastTick;lastTick=now;
+  if(connected){
+    packetCount+=dt*.125;
+    if(streaming)transmit(el('stopBit').checked);
+    if(!streaming&&now-commandTime>250)active=false;
+    for(let i=0;i<4;i++){
+      const velocity=mode===3?read('speed'):read('v'+i);
+      const angle=mode===3?read('direction'):read('a'+i);
+      speeds[i]+=.45*((active?velocity*8:0)-speeds[i]);
+      angles[i]+=.4*((active?angle:0)-angles[i]);
+    }
+    historyData.push([...speeds]);
+    if(historyData.length>101)historyData.shift();
+  }
+  el('counters').textContent='TX #'+(counter===0&&echo===null?'—':counter)+'　Echo #'+(echo??'—')+'　RX '+Math.floor(packetCount);
+  for(let i=0;i<4;i++){
+    const values=[speeds[i].toFixed(2),(Math.abs(speeds[i])*.21).toFixed(1),angles[i].toFixed(1),32+i,30+i];
+    values.forEach((value,j)=>el('wheels').rows[i].cells[j+1].textContent=connected?value:'—');
+  }
+  drawChart();
+}
+// 起動時のグラフには、停止直前の模擬走行の履歴を表示する。
+for(let i=0;i<100;i++){
+  historyData.push(colors.map((_,j)=>Math.min(1,Math.max(0,(89-i)/15))*
+    (15+10*Math.sin(i/9+j*.55)+6*Math.sin(i/4+j*.2)+j*2)));
+}
+layoutArgs();preview();refresh();drawPad();tick();
+log('SYS','模擬接続　192.168.20.100:12345');
+log('RX','feedback 受信開始　128 B　CRC OK');
+setInterval(tick,100);
+
+// Gamepad APIの入力モニター。模擬指令の生成とは独立して更新する。
+const standardKeys=['×','○','□','△','L1','R1','L2','R2','Create','Options','L3','R3','↑','↓','←','→','PS','Pad'];
+const sticks=document.querySelectorAll('.stick');
+const triggers=document.querySelectorAll('.triggers label');
+let keyLayout='';
+function demoPad(t){
+  const buttons=standardKeys.map((_,i)=>({pressed:i===5||i===Math.floor(t)%4,value:0}));
+  buttons[6].value=(1+Math.sin(t))/2;
+  buttons[7].value=(1+Math.cos(t))/2;
+  return {id:'デモ入力',mapping:'standard',buttons,
+    axes:[.7*Math.sin(t),-.7*Math.cos(t),.45*Math.cos(2*t),.45*Math.sin(2*t)]};
+}
+function updateController(){
+  let pad;
+  let status='未接続 ・ パッドのボタンを押して認識';
+  if(el('padSource').value==='demo'){
+    pad=demoPad(performance.now()/1000);
+  }else if(navigator.getGamepads){
+    try{
+      pad=Array.from(navigator.getGamepads()).find(p=>p?.connected);
+    }catch{
+      status='ブラウザが入力を制限しています';
+    }
+  }else{
+    status='このブラウザでは入力を取得できません';
+  }
+  const standard=!pad||pad.mapping==='standard';
+  const device=pad?.id||status;
+  if(el('device').textContent!==device){
+    el('device').textContent=device;
+    el('device').title=device;
+    el('device').className=pad?'status':'small';
+  }
+  sticks.forEach((stick,i)=>{
+    const x=pad?.axes[2*i], y=pad?.axes[2*i+1];
+    const marker=stick.querySelector('i');
+    marker.hidden=x==null||y==null;
+    marker.style.left=(50+41*(x||0))+'%';
+    marker.style.top=(50+41*(y||0))+'%';
+    stick.querySelector('b').textContent=standard?['左スティック','右スティック'][i]:'Axis '+(2*i)+' / '+(2*i+1);
+    const number=v=>v==null?'—':(v>=0?'+':'')+v.toFixed(2);
+    stick.querySelector('output').textContent='X '+number(x)+'\nY '+number(y);
+  });
+  triggers.forEach((label,i)=>{
+    const value=standard?pad?.buttons[6+i]?.value:undefined;
+    label.querySelector('progress').value=value??0;
+    label.querySelector('output').textContent=value==null?'—':Math.round(value*100)+'%';
+  });
+  const count=pad?.buttons.length??17;
+  const layout=standard+':'+count;
+  if(layout!==keyLayout){
+    keyLayout=layout;
+    el('keys').replaceChildren();
+    for(let i=0;i<count;i++){
+      if(standard&&(i===6||i===7))continue;
+      const key=document.createElement('span');
+      key.dataset.index=i;
+      key.textContent=standard&&standardKeys[i]?standardKeys[i]:'B'+i;
+      el('keys').append(key);
+    }
+  }
+  for(const key of el('keys').children){
+    key.classList.toggle('pressed',Boolean(pad?.buttons[key.dataset.index]?.pressed));
+  }
+}
+el('padSource').onchange=updateController;
+updateController();
+setInterval(updateController,33);
+</script>
+</html>

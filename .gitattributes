@@ -1,0 +1,3 @@
+*.sh text eol=lf
+doc/mockups/ export-ignore
+doc/history/ export-ignore

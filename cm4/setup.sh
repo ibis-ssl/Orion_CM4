@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
-# このスクリプトは CM4 側の初期セットアップを担当する。
+# このスクリプトは SBC 側の初期セットアップを担当する。
 # 依存パッケージ導入、Python editable install、C++ ブリッジのビルド、
 # カメラサーバーの PyInstaller ビルド、systemd 登録をまとめて行う。
 set -euo pipefail
 
 CM4_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${CM4_DIR}/.." && pwd)"
-SERVICE_NAME="control_server.service"
-SERVICE_PATH="/etc/systemd/system/${SERVICE_NAME}"
 CAMERA_DIR="${CM4_DIR}/camera"
 
 APT_PACKAGES=(
@@ -77,7 +75,7 @@ install_python_packages() {
 
 build_cpp_binaries() {
   # ビルド定義は cm4/build.sh に一本化している (cm4/update.sh も同じものを呼ぶ)。
-  "${CM4_DIR}/build.sh"
+  bash "${CM4_DIR}/build.sh"
 }
 
 build_camera_server() {
@@ -96,32 +94,24 @@ build_camera_server() {
   chmod +x "${CAMERA_DIR}/dist/cam_server_v3"
 }
 
-install_systemd_service() {
-  log "systemd サービスを登録します"
-  run_sudo cp "${CM4_DIR}/${SERVICE_NAME}" "${SERVICE_PATH}"
-  run_sudo systemctl daemon-reload
-  run_sudo systemctl enable "${SERVICE_NAME}"
-  run_sudo systemctl restart "${SERVICE_NAME}"
-}
-
 main() {
-  if [[ "${EUID}" -eq 0 ]]; then
-    echo "cm4/setup.sh は sudo なしで実行してください。sudo が必要な処理はスクリプト内で実行します。" >&2
+  if [[ "$EUID" -eq 0 ]]; then
+    echo "一般ユーザーで実行してください" >&2
     exit 1
   fi
-
-  if [[ "$(id -un)" != "ibis" ]]; then
-    echo "警告: control_server.service は User=ibis を前提にしています。現在のユーザーは $(id -un) です。" >&2
+  if [[ $# -eq 2 && ! -e /etc/ibis-robot/device.json ]]; then
+    sudo python3 "$CM4_DIR/deploy/device.py" register "$@"
   fi
-
-  install_apt_packages
-  install_python_packages
-  build_cpp_binaries
-  build_camera_server
-  install_systemd_service
-
-  log "セットアップが完了しました"
-  run_sudo systemctl --no-pager status "${SERVICE_NAME}" || true
+  mode="$(python3 "$CM4_DIR/deploy/device.py" check "$@")"
+  if [[ "$mode" == direct ]]; then
+    run_sudo apt update
+    run_sudo apt install -y build-essential libboost-dev python3
+  else
+    install_apt_packages
+    install_python_packages
+    build_cpp_binaries
+    build_camera_server
+  fi
+  bash "$CM4_DIR/deploy/install.sh" "$@"
 }
-
 main "$@"

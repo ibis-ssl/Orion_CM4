@@ -1,0 +1,18 @@
+[Unit]
+Description=Robot $number $role
+PartOf=orion-bridge.target
+After=network.target control_server.service
+Conflicts=control_server.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=$user
+WorkingDirectory=$root
+Environment=ORION_CM4_SERIAL_PORT=$serial
+ExecStartPre=/usr/bin/python3 $root/cm4/deploy/device.py check $profile $number
+ExecStart=$root/cm4/bin/$command
+Restart=always
+RestartSec=3
+StandardOutput=null
+StandardError=journal

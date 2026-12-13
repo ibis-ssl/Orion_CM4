@@ -12,9 +12,9 @@ set -euo pipefail
 CM4_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BRIDGE_DIR="${CM4_DIR}/bridge"
 CONTROL_DIR="${CM4_DIR}/control"
-BIN_DIR="${CM4_DIR}/bin"
+BIN_DIR="${SBC_BIN_DIR:-${CM4_DIR}/bin}"
 
-# 実機は BCM2711 固定なので移植性は考慮しない (AGENTS.md)。
+# CM4、Atlas用SBC、ホストで同じソースをビルドする。
 # -O2 と警告は付けるが、-march などチップ固有の指定はホストビルドを壊すので入れない。
 CXXFLAGS=(-std=gnu++17 -O2 -Wall -Wextra -pthread)
 
@@ -26,17 +26,17 @@ TARGETS=all
 for arg in "$@"; do
   case "${arg}" in
     --no-tests) RUN_TESTS=0 ;;
-    --targets=all | --targets=sim) TARGETS="${arg#--targets=}" ;;
+    --targets=all | --targets=sim | --targets=bridge) TARGETS="${arg#--targets=}" ;;
     *)
       echo "不明なオプションです: ${arg}" >&2
-      echo "使い方: build.sh [--no-tests] [--targets=all|sim]" >&2
+      echo "使い方: build.sh [--no-tests] [--targets=all|sim|bridge]" >&2
       exit 1
       ;;
   esac
 done
 
-if [[ "${TARGETS}" == "sim" && "${RUN_TESTS}" == "1" ]]; then
-  echo "--targets=sim ではテストを実行できません (実機ブリッジのバイナリを使うため)。--no-tests を付けてください" >&2
+if [[ "${TARGETS}" != "all" && "${RUN_TESTS}" == "1" ]]; then
+  echo "部分ビルドではテストを実行できません (実機ブリッジのバイナリを使うため)。--no-tests を付けてください" >&2
   exit 1
 fi
 
@@ -57,19 +57,22 @@ build_binaries() {
   # 以下は互いに独立なので並列に投げる。CM4 (4 コア) でもホストでも効く。
   local pids=()
 
-  # シミュレータ用の CM4 相当プロセス。
-  # boost に依存しないのでホスト PC (x86_64) でもそのままビルドできる。
-  g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" "${BRIDGE_DIR}/cm4_sim.cpp" "${control_obj}" -o "${BIN_DIR}/cm4_sim.out" &
-  pids+=($!)
-
-  if [[ "${TARGETS}" == "all" ]]; then
-    # 実機ブリッジ (boost::asio で UART を扱うため CM4 上でのみ意味を持つが、
+  if [[ "$TARGETS" != bridge ]]; then
+    # シミュレータ用の CM4 相当プロセス。
+    # boost に依存しないのでホスト PC (x86_64) でもそのままビルドできる。
+    g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" "${BRIDGE_DIR}/cm4_sim.cpp" "${control_obj}" -o "${BIN_DIR}/cm4_sim.out" &
+    pids+=($!)
+  fi
+  if [[ "$TARGETS" != sim ]]; then
+    # 実機ブリッジ (boost::asio で UART を扱うため SBC 上で使用するが、
     # ビルド自体はホストでも通る)
     g++ "${CXXFLAGS[@]}" "${BRIDGE_DIR}/forward_robot_feedback.cpp" -o "${BIN_DIR}/robot_feedback.out" &
     pids+=($!)
     g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" "${BRIDGE_DIR}/forward_ai_cmd_v2.cpp" "${control_obj}" -o "${BIN_DIR}/ai_cmd_v2.out" &
     pids+=($!)
 
+  fi
+  if [[ "$TARGETS" == all ]]; then
     # パケットレイアウトのドリフト検査
     g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" "${BRIDGE_DIR}/robot_packet_layout_test.cpp" -o "${BIN_DIR}/robot_packet_layout_test.out" &
     pids+=($!)

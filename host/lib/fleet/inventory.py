@@ -3,11 +3,15 @@
 # host/robot-manager/server.py に散在していた "192.168.20.100+N" 規則の正本。
 import json
 import os
+import re
 from dataclasses import dataclass
+
+from cm4.deploy.device import resolve
 
 IP_BASE = "192.168.20."
 IP_OFFSET = 100
-DEFAULT_MACHINE_COUNT = 13
+DEFAULT_MACHINE_COUNT = 13  # 監視の走査範囲
+CONTROL_MACHINE_COUNT = 11
 SSH_PORT = 22
 SSH_USER = "ibis"
 CONTROL_PORT = 8000
@@ -22,13 +26,14 @@ class Host:
     ssh_user: str = SSH_USER
     ssh_port: int = SSH_PORT
     control_port: int = CONTROL_PORT
+    profile: str = 'orion-cm4'
 
 
 def ip_for_machine(machine_no, ip_base=IP_BASE, ip_offset=IP_OFFSET):
     return f"{ip_base}{ip_offset + machine_no}"
 
 
-def default_inventory(count=DEFAULT_MACHINE_COUNT):
+def default_inventory(count=CONTROL_MACHINE_COUNT):
     return [Host(machine_no=n, ip=ip_for_machine(n)) for n in range(count)]
 
 
@@ -58,9 +63,21 @@ def load_inventory(path=None):
                 ssh_user=entry.get("ssh_user", SSH_USER),
                 ssh_port=entry.get("ssh_port", SSH_PORT),
                 control_port=entry.get("control_port", CONTROL_PORT),
+                profile=entry.get('profile', 'orion-cm4'),
             )
         )
+    if len({h.machine_no for h in hosts}) != len(hosts) or len({h.ip for h in hosts}) != len(hosts):
+        raise ValueError("機体番号またはIPが重複しています")
+    for host in hosts:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", host.ssh_user):
+            raise ValueError("SSHユーザー名が不正です")
     return hosts
+
+
+def deployment_profile(host):
+    if host.ip != ip_for_machine(host.machine_no):
+        raise ValueError("機体番号と制御IPが一致しません")
+    return resolve({"profile": host.profile, "machine_no": host.machine_no})
 
 
 def _parse_number_ranges(spec):
@@ -99,6 +116,6 @@ def resolve_targets(hosts, *, all_=False, machines=None, ips=None):
             raise ValueError(f"インベントリに存在しない machine_no です: {sorted(missing)}")
         return [by_no[no] for no in sorted(wanted)]
 
-    wanted_ips = [ip.strip() for ip in ips.split(",") if ip.strip()]
+    wanted_ips = list(dict.fromkeys(ip.strip() for ip in ips.split(",") if ip.strip()))
     by_ip = {host.ip: host for host in hosts}
     return [by_ip.get(ip, Host(machine_no=-1, ip=ip)) for ip in wanted_ips]

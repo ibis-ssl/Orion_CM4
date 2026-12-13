@@ -354,6 +354,7 @@ void printUsage()
     "usage: ai_cmd_v2.out [options]\n"
     "  -s <bps>                    UART ボーレート (既定 1000000)\n"
     "  --serial-port <path>        UART デバイス (既定 %s)\n"
+    "  --machine orion|atlas      Mainの機種 (既定 orion)\n"
     "  --robot-id <n>              ロボット ID を明示指定 (既定: wlan0 の最終オクテット-100)\n"
     "  --ai-cmd-port <port>        crane からの 65B 受信ポート (既定 12345)\n"
     "  --local-cam-port <port>     ローカルカメラ受信ポート (既定 8890)\n"
@@ -392,6 +393,12 @@ int main(int argc, char * argv[])
   int ai_cmd_port = getIntOption(argc, argv, "--ai-cmd-port", 12345);
   int local_cam_port = getIntOption(argc, argv, "--local-cam-port", 8890);
   bool debug_mode_enabled = isDebugMode(argc, argv);
+  const std::string machine = getStringOption(argc, argv, "--machine", "orion");
+  if (machine != "orion" && machine != "atlas") {
+    fprintf(stderr, "--machine must be orion or atlas\n");
+    return 1;
+  }
+  const bool atlas = machine == "atlas";
   bool passthrough_forced = hasFlag(argc, argv, "--passthrough");
   int tx_rate_hz = getIntOption(argc, argv, "--tx-rate-hz", DEFAULT_TX_RATE_HZ);
   const char * timing_trace_path = getStringOption(argc, argv, "--timing-trace", nullptr);
@@ -561,6 +568,7 @@ int main(int argc, char * argv[])
   bool has_command = false;
   long long command_time_ms = 0;
   bool has_feedback = false;
+  bool machine_mismatch = false;
   long long feedback_time_ms = 0;
   float feedback_pos[2] = {0.f, 0.f};
 
@@ -692,6 +700,20 @@ int main(int argc, char * argv[])
     while (1) {
       const int fb_n = recv(feedback_sock, feedback_buf, sizeof(feedback_buf), MSG_TRUNC);
       if (fb_n < 0) break;
+      if (!isFeedbackPacketValid(feedback_buf, (size_t)fb_n)) {
+        feedback_discard_count++;
+        continue;
+      }
+      const bool mismatch = (static_cast<uint8_t>(feedback_buf[1]) == FEEDBACK_SYNC1_4WS) != atlas;
+      if (mismatch != machine_mismatch) {
+        fprintf(stderr, "Main feedback %s configured machine %s\n",
+                mismatch ? "does not match" : "matches", machine.c_str());
+        machine_mismatch = mismatch;
+      }
+      if (mismatch || atlas) {
+        has_feedback = false;
+        continue;
+      }
       if (!decodeFeedbackPosition(feedback_buf, (size_t)fb_n, feedback_pos)) {
         feedback_discard_count++;
         continue;
@@ -777,6 +799,13 @@ int main(int argc, char * argv[])
       camera.pos_xy[1] = 0;
       camera.radius = 0;
       camera.fps = 0;
+    }
+
+    // 機種不一致、Atlasでの位置制御、OrionでのAtlas専用要求は停止へ変換する。
+    if (machine_mismatch || (atlas && rx_control_mode == POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE) ||
+        (!atlas && (latest_cmd[FLAGS] & 0x30))) {
+      applyPolarVelocity(reinterpret_cast<uint8_t *>(uart_tx_buf), 0, 0);
+      applySafetyStop(reinterpret_cast<uint8_t *>(uart_tx_buf));
     }
 
     // cksum計算

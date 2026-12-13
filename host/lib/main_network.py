@@ -91,6 +91,9 @@ class Link:
     def fresh(self, now):
         return bool(self.times and now - self.times[-1] < .5)
 
+    def atlas_ready(self, now):
+        return self.fresh(now) and self.latest.sync1 == UDP_4WS_SYNC1
+
     def update(self, message, now):
         action = message["action"]
         if action == "stop":
@@ -104,7 +107,7 @@ class Link:
         rate = int(message["rate"])
         if len(data) != CMD_SIZE or data[CONTROL_MODE] not in (3, 5) or rate not in (10, 50, 100, 200):
             raise ValueError("指令の長さ、モードまたは送信レートが不正です")
-        if not self.fresh(now):
+        if not self.atlas_ready(now):
             data = neutral_command()
         if self.command is None:
             self.next_send = now
@@ -174,7 +177,7 @@ class Link:
                     self.stop()
                     self.events.put(("notice", "画面更新が途絶えたため停止しました"))
                     continue
-                if not self.fresh(now):
+                if not self.atlas_ready(now):
                     self.command = neutral_command()
                 if now >= self.next_send:
                     self.send(self.command, now)
