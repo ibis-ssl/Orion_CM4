@@ -37,6 +37,33 @@ uv run python -m host.apps.cm4_control_cli scan
 uv run host-launcher
 ```
 
+### `main-network-gui`
+
+4WS Mainのネットワークデバッグ用デスクトップアプリです。PythonとPySide6で画面を表示し、
+PCから機体へ直接UDPで通信します。DualSenseの読み取りにはpygame-ceのSDLを使います。
+
+```powershell
+uv run --extra main-gui main-network-gui
+uv run --extra main-gui main-network-gui --machine-no 0 --interface-ip 192.168.20.155 --udp-port 12345
+```
+
+機体側で[指令・feedbackの両ブリッジ](bridge.md)を起動し、他の指令元を停止します。既定の0番機はRadxa ZERO（`192.168.20.100:12345`、`/dev/ttyAML1`）です。
+受信状態欄には同期値から判別した機種を表示します。GUIは起動時から50 Hzで停止指令を送ります。接続ボタンはありません。送信先とPC側IPは起動引数で指定でき、PC側IPの既定値 `auto` では機体への経路を使います。
+受信待ち、フォーカス喪失、DualSense切断、feedback途絶（500 ms）では停止を送ります。画面更新が150 ms途絶した場合と終了時は停止を送って連続送信を終了します。画面復帰後は停止状態から再開します。
+
+### DualSenseでの操作
+
+**注意**　浮上試験では0.05 m/sの直進指令でG1・G2の回転数が正負に振れました。原因調査中のため、接地走行は避けてください。
+
+1. 全輪を浮かせて固定し、SW7を0～2にします。GUIを前面にしてDualSenseを1台接続します。
+2. **L1** を押すたびに「3 極座標速度」→「5 4輪速度・操舵角」→「6 入力確認」の順で循環します。起動時は3です。切り替えると操作を解除します。
+3. 両スティックと十字キーを中立にし、R1を離して **Options** を押し続けると、どのタブからでも[操舵初期校正](../specs/common/control_packet.md#atlasの操舵初期校正)を要求します。離すと解除します。完了後の押し続けによる再開始はありません。「操舵角有効」は有効な帰還の軸数です。完了状態はMain側で確認します。
+4. **極座標モード** で中立から **R1** を押し続けます。左スティックまたは十字キーで並進、右Xで目標方位を変更します。R1で許可した時の前方を基準にし、左方向が正です。初期上限は速度0.05 m/s、加速度0.5 m/s²、角速度2 rad/sです。駆動条件は[極座標手動操作](../specs/common/control_packet.md#atlasの極座標手動操作)を参照します。
+5. **R1解放・×・Esc・停止ボタン** で走行を解除します。再操作は中立・R1解放から行います。校正中も×で中止できます。
+
+Mode 5はR1保持時に画面の4輪設定を送る通信確認用です。Mode 6はPC内の入力確認で、校正時以外は停止指令を送ります。VisionのX・Y・θは0固定です。HEX表示には実際の送信内容を使います。
+[共通feedback](../specs/common/feedback_packet.md)の未取得値は「—」で表示します。往復時間は指令番号が帰還に反映されるまでのPC上の計測値です。
+
 ## カメラツール
 
 ### `cm4-camera`
@@ -62,7 +89,7 @@ uv run cam-viewer --machine-no 10
 
 ## 生フィードバック用デバッグツール
 
-以下のCLIとQtビューアはOrionMainと4WS Mainの128バイト生フィードバックを扱います。UDP転送コピーの[共通仕様のUDP同期値](../specs/common/feedback_packet.md#ヘッダ)で機体を自動判別し、両機種とも共通のデコーダを使います。CRC不一致は診断値として表示し、未知の同期値・指定種別との不一致・不正な操舵角符号はdecode errorとして扱います。必要なら`--machine-type orion`または`--machine-type 4ws`で受信する種別を指定できます。共通状態の設計は[specsの提案](../specs/proposals/cm4_status_packet.md)を参照してください。4WS Mainの生データ配信は未実装です。
+以下のCLIとQtビューアはOrionMainと4WS Mainの128バイト生フィードバックを扱います。Mainが付けた[共通仕様の同期値](../specs/common/feedback_packet.md#ヘッダ)で機体を自動判別し、両機種とも共通のデコーダを使います。CRC不一致は診断値として表示し、未知の同期値・指定種別との不一致・不正な操舵角符号はdecode errorとして扱います。必要なら`--machine-type orion`または`--machine-type 4ws`で受信する種別を指定できます。共通状態の設計は[specsの提案](../specs/proposals/cm4_status_packet.md)を参照してください。4WSの未取得の操舵角は軸ごとに無効とし、ほかの項目は表示します。
 
 ### `robot-feedback-receiver`
 

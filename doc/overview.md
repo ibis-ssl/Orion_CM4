@@ -34,6 +34,7 @@ specsの実装参照リンク → 担当repoの実装・操作文書
 | `cm4/firmware/` | MCU更新と非走行確認ツール | [FW更新](firmware_update.md)、[ブリッジ確認](bridge.md#非走行での確認) |
 | `cm4/build.sh`、`setup.sh`、`update.sh` | ビルド・初期導入・軽量更新 | [セットアップ](../SETUP.md) |
 | `host/apps/`、`host/lib/` | PC上のCLI・Qt GUIと共通処理 | [ホストツール](host_tools.md) |
+| `host/apps/main_network_gui.py` | 4WS MainへのUDP指令、feedback表示、DualSenseでのモード選択・操舵初期校正・極座標操作 | [ネットワークデバッグGUI](host_tools.md#main-network-gui) |
 | `host/lib/fleet/` | SSHによる複数台デプロイと設定配布 | [フリート管理](fleet.md) |
 | `host/robot-manager/` | Web管理UI | [ホストツール](host_tools.md) |
 | `cm4/bridge/cm4_sim.cpp` | ホストLinux上のCM4相当プロセス | [sim運用](simulation.md) |
@@ -42,7 +43,7 @@ specsの実装参照リンク → 担当repoの実装・操作文書
 
 ## 制御API
 
-`cm4/lancher.py`は`wlan0`のIPで待ち受ける。ポートの割当は共通のネットワーク仕様を参照する。
+`cm4/lancher.py`は既定で`wlan0`のIPv4で待ち受ける。`ORION_CM4_NETWORK_INTERFACE`を設定すると、待受、機体IDの決定、カメラのマルチキャストに指定インターフェースを使う。機体IPは共通のネットワーク仕様に従う。`ORION_CM4_SERIAL_PORT`を設定すると、指令とfeedbackの両ブリッジに指定したUARTを使う。
 
 | API | 動作 |
 |---|---|

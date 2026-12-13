@@ -1,0 +1,191 @@
+"""4WSデバッグGUIのUDP送信周期、帰還の検証、指令エコーの照合を担当する。"""
+
+from collections import deque
+from queue import Empty, SimpleQueue
+import ipaddress
+import math
+import socket
+import threading
+import time
+
+from cm4.bridge.packet_codec import (
+    CHECK_COUNTER, CMD_SIZE, CONTROL_MODE, FLAGS, STOP_EMERGENCY_BIT, STEER_INIT_BIT, build_packet,
+)
+from host.lib.feedback.packet import PACKET_SIZE, SYNC0, SYNC1, UDP_4WS_SYNC1, decode_robot_feedback_packet
+from host.lib.feedback.receiver import multicast_endpoint, open_multicast_socket, resolve_feedback_interface_ip
+
+
+def neutral_command(*, calibrate=False):
+    """Mode 3の速度ゼロで、校正要求と非常停止を排他的に送る。"""
+    data = bytearray(CMD_SIZE)
+    data[FLAGS] = 1 << (STEER_INIT_BIT if calibrate else STOP_EMERGENCY_BIT)
+    data[CONTROL_MODE] = 3
+    for offset in (2, 4, 6, 8, 12, 14, 16, 24, 26, 32, 34, 36):
+        data[offset:offset+2] = b"\x7f\xff"
+    return data
+
+
+def finite(value):
+    return value if math.isfinite(value) else None
+
+
+def telemetry(packet):
+    wheels = []
+    for index, angle in enumerate(packet.steering_angle):
+        wheels.append([
+            finite(getattr(packet, f"motor_feedback_{index}")), packet.motor_current[index],
+            finite(math.degrees(angle)), packet.temp_motor[index], packet.temp_steering_motor[index],
+        ])
+    return dict(wheels=wheels, battery=finite(packet.battery_voltage),
+                echo=packet.check_counter, cycle=packet.tx_cycle_count,
+                fault=packet.current_error_id, sync=packet.sync1, machine_type=packet.machine_type)
+
+
+class Link:
+    def __init__(self, machine, port, interface):
+        if not 0 <= machine <= 10 or not 1 <= port <= 65535:
+            raise ValueError("機体IDまたはUDPポートが範囲外です")
+        self.target = (f"192.168.20.{100 + machine}", port)
+        self.ip = str(ipaddress.IPv4Address(resolve_feedback_interface_ip(machine, interface)))
+        self.rx = open_multicast_socket(*multicast_endpoint(machine), self.ip)
+        self.rx.setblocking(False)
+        self.tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            self.tx.bind((self.ip, 0))
+        except OSError:
+            self.rx.close()
+            self.tx.close()
+            raise
+        self.counter = 0
+        self.received = self.errors = self.sent = 0
+        self.times = deque()
+        self.pending = {}
+        self.latest = self.last_packet = self.rtt = None
+        self.last_ack = self.next_send = self.updated = 0
+        self.command = None
+        self.requests = SimpleQueue()
+        self.events = SimpleQueue()
+        self.closed = threading.Event()
+
+    def receive(self, data, source, now):
+        if source != self.target[0] or len(data) != PACKET_SIZE:
+            return
+        if data[0] != SYNC0 or data[1] not in (SYNC1, UDP_4WS_SYNC1):
+            return
+        packet = decode_robot_feedback_packet(data, allow_missing_steering=True)
+        if not packet.crc_valid:
+            self.errors += 1
+            return
+        self.times.append(now)
+        self.received += 1
+        echo = packet.check_counter
+        if not self.sent:
+            self.counter = echo
+        if self.latest is None or self.latest.check_counter != echo:
+            stamp = self.pending.pop(echo, None)
+            if stamp is not None and now - stamp < .75:
+                self.rtt = (now - stamp) * 1000
+                self.last_ack = now
+        self.latest = packet
+
+    def fresh(self, now):
+        return bool(self.times and now - self.times[-1] < .5)
+
+    def update(self, message, now):
+        action = message["action"]
+        if action == "stop":
+            self.stop()
+            return
+        if action == "update" and self.command is None:
+            return
+        if action not in ("start", "update"):
+            raise ValueError("未知の操作です")
+        data = bytearray(message["body"])
+        rate = int(message["rate"])
+        if len(data) != CMD_SIZE or data[CONTROL_MODE] not in (3, 5) or rate not in (10, 50, 100, 200):
+            raise ValueError("指令の長さ、モードまたは送信レートが不正です")
+        if not self.fresh(now):
+            data = neutral_command()
+        if self.command is None:
+            self.next_send = now
+        self.command = data
+        self.period = 1 / rate
+        self.updated = now
+
+    def send(self, command, now):
+        self.counter = (self.counter + 1) % 201
+        command[CHECK_COUNTER] = self.counter
+        packet = build_packet(command)
+        self.tx.sendto(packet, self.target)
+        self.last_packet = packet
+        self.sent += 1
+        self.pending[self.counter] = now
+
+    def stop(self):
+        if self.command is None:
+            return
+        self.command = None
+        self.send(neutral_command(), time.monotonic())
+
+    def status(self, now):
+        while self.times and now - self.times[0] >= 1:
+            self.times.popleft()
+        return dict(ip=self.ip, rx=self.received, hz=len(self.times), errors=self.errors,
+                    feedback=telemetry(self.latest) if self.fresh(now) else None,
+                    rtt=self.rtt if now - self.last_ack < 1 else None,
+                    tx=self.sent, packet=self.last_packet, streaming=self.command is not None)
+
+    def request(self, action, body=b"", rate=50):
+        self.requests.put((time.monotonic(), dict(action=action, body=body, rate=rate)))
+
+    def run(self):
+        # GUIの描画が止まっても更新期限を判定できるよう、通信は専用スレッドで行う。
+        with self.rx, self.tx:
+            try:
+                try:
+                    self._loop()
+                finally:
+                    self.stop()
+            except (OSError, ValueError) as exc:
+                self.events.put(("error", str(exc)))
+
+    def _loop(self):
+        next_status = 0
+        while not self.closed.is_set():
+            for _ in range(64):
+                try:
+                    data, source = self.rx.recvfrom(4096)
+                except BlockingIOError:
+                    break
+                self.receive(data, source[0], time.monotonic())
+            now = time.monotonic()
+            while True:
+                try:
+                    stamp, message = self.requests.get_nowait()
+                except Empty:
+                    break
+                if message["action"] != "stop" and now - stamp >= .15:
+                    self.stop()
+                    self.events.put(("notice", "指令更新が途絶えたため停止しました"))
+                    continue
+                self.update(message, stamp)
+            if self.command is not None:
+                if now - self.updated >= .15:
+                    self.stop()
+                    self.events.put(("notice", "画面更新が途絶えたため停止しました"))
+                    continue
+                if not self.fresh(now):
+                    self.command = neutral_command()
+                if now >= self.next_send:
+                    self.send(self.command, now)
+                    self.next_send += self.period
+                    if self.next_send <= now:
+                        self.next_send = now + self.period
+            if now >= next_status:
+                self.events.put(("status", self.status(now)))
+                next_status = now + .05
+            delay = .003
+            if self.command is not None:
+                delay = min(delay, self.next_send - time.monotonic())
+            if delay > 0:
+                time.sleep(delay)
