@@ -42,7 +42,9 @@
 #include "../control/position_controller.h"
 #include "cm4_sim_feedback_adapter.h"
 #include "config_packet.h"
+#include "diag_packet.h"
 #include "robot_command_ops.h"
+#include "robot_feedback_packet.h"
 #include "robot_packet.h"
 
 namespace
@@ -73,6 +75,7 @@ struct Options
   // 再配信先は入力ポートと独立。simulator-cli の feedback を別ポートで受けても、
   // crane の crane_robot_receiver は 50100+id 固定なので再配信先は動かせない。
   int feedback_relay_port_base = 50100;
+  int diag_port_base = orion::kDiagPortBase;
   // 入力形式は構成で指定し、チェックサムから推測しない。
   orion::sim_feedback::FeedbackFormat simulator_feedback_format = orion::sim_feedback::FeedbackFormat::Common;
   // feedback 再配信の送出インタフェース。既定でループバックに固定する。
@@ -117,6 +120,7 @@ void printUsage(const char * argv0)
     "  --feedback-relay-port-base 50100\n"
     "                            multicast 再配信の宛先ポート。crane の\n"
     "                            crane_robot_receiver は 50100+id 固定なので通常は既定のまま\n"
+    "  --diag-port-base 50300    CM4 診断パケット multicast の宛先ポート基準 (50300+id)\n"
     "  --multicast-if <ip>       feedback 再配信の送出インタフェース (既定 127.0.0.1)\n"
     "                            既定はループバック固定。multicast を Wi-Fi へ漏らさないため。\n"
     "                            実ネットワークへ出すときだけ明示する ('' で OS 任せ)\n"
@@ -204,6 +208,9 @@ bool parseOptions(int argc, char * argv[], Options * o)
     } else if (a == "--feedback-relay-port-base") {
       if (!next(&v)) return false;
       o->feedback_relay_port_base = atoi(v);
+    } else if (a == "--diag-port-base") {
+      if (!next(&v)) return false;
+      o->diag_port_base = atoi(v);
     } else if (a == "--multicast-if") {
       if (!next(&v)) return false;
       o->multicast_if = v;
@@ -409,6 +416,34 @@ struct RobotState
 
   // feedback 再配信の宛先。id ごとに定数なので毎データグラム作り直さない。
   struct sockaddr_in relay_dst = {};
+
+  // 診断パケットと送信連番追跡の状態 (機体ごと)
+  uint8_t feedback_check_counter = 0;
+  uint8_t tx_check_counter = 0;
+  SequenceTracker seq_tracker;
+  uint16_t command_count = 0;
+  uint16_t command_discard_count = 0;
+  uint16_t feedback_discard_count = 0;
+  uint16_t config_accept_count = 0;
+  uint16_t config_reject_count = 0;
+  uint16_t command_interval_max_ms = 0;
+  uint64_t command_rx_mono_ms = 0;
+  bool has_prev_cmd_mono = false;
+  uint64_t prev_cmd_mono_ms = 0;
+  uint64_t feedback_rx_mono_ms = 0;
+  orion::DiagEmitter diag_emitter;
+  struct sockaddr_in diag_dst = {};
+
+  bool last_pos_ctrl_active = false;
+  uint8_t last_diag_reason = 0;
+  bool last_stop_emergency_out = false;
+  bool last_ff_rejected = false;
+  float last_output_r = 0.f;
+  float last_output_theta = 0.f;
+  float last_target_x = 0.f;
+  float last_target_y = 0.f;
+  float last_target_speed = 0.f;
+  float last_path_remaining = 0.f;
 };
 
 // ---------------------------------------------------------------------------
@@ -487,6 +522,7 @@ void buildPassthroughSlot(uint8_t * slot_cmd, const RobotState & st, bool stale,
     writeTwoByte(slot_cmd, CONTROL_MODE_ARGS + 2, 0.f, 32.767f);
     applySafetyStop(slot_cmd);
   }
+  sanitizeOutgoingCommand(slot_cmd, st.command[CONTROL_MODE], st.command[FLAGS]);
 }
 
 // mode 4 を受けた担当スロットは位置制御ループの出力で 4 箇所を差し替える。
@@ -512,6 +548,7 @@ void buildSlot(uint8_t * slot_cmd, const RobotState & st, const orion::PositionC
   if (out.stop_emergency) {
     applySafetyStop(slot_cmd);
   }
+  sanitizeOutgoingCommand(slot_cmd, st.command[CONTROL_MODE], st.command[FLAGS]);
 }
 
 volatile sig_atomic_t g_stop = 0;
@@ -600,6 +637,15 @@ int main(int argc, char * argv[])
     }
   }
 
+  const int diag_sock = orion::openDiagMulticastSocket(opt.multicast_if);
+  if (diag_sock < 0) return 1;
+  for (int id : opt.robot_ids) {
+    robots[id].diag_dst = orion::makeDiagDestAddr(id, opt.diag_port_base);
+  }
+  uint8_t build_id[4] = {};
+  orion::getBuildId(build_id);
+  const uint64_t start_mono_ms = orion::monotonicNowMs();
+
   printf("cm4_sim 開始\n");
   printf("  crane 入力      : 0.0.0.0:%d+id (機体別65B)\n", opt.in_port_base);
   printf("  simulator 出力  : %s:%d (mode 3, 715B)\n", opt.out_addr.c_str(), opt.out_port);
@@ -635,9 +681,15 @@ int main(int argc, char * argv[])
         // MSG_TRUNCで実長を得て、65バイトを超えるデータグラムを拒否する。
         const ssize_t n = recv(robots[id].in_sock, rx, sizeof(rx), MSG_DONTWAIT | MSG_TRUNC);
         if (n < 0) break;
-        if (n != kInputPacketSize) continue;
+        if (n != kInputPacketSize) {
+          robots[id].command_discard_count = static_cast<uint16_t>(robots[id].command_discard_count + 1);
+          continue;
+        }
         // 先頭バイトは本体の CHECK_COUNTER と一致しなければならない。
-        if (rx[0] != rx[1 + CHECK_COUNTER]) continue;
+        if (rx[0] != rx[1 + CHECK_COUNTER]) {
+          robots[id].command_discard_count = static_cast<uint16_t>(robots[id].command_discard_count + 1);
+          continue;
+        }
         degrader.push(static_cast<uint8_t>(id), rx, clock.nowMs());
       }
     }
@@ -649,11 +701,23 @@ int main(int argc, char * argv[])
     uint8_t robot_id = 0;
     while (degrader.pop(clock.nowMs(), &robot_id, pkt)) {
       if (robot_id >= kRobotSlots || !robots[robot_id].handled) continue;
+      RobotState & st = robots[robot_id];
       const uint8_t * cmd = pkt + 1;
+      // 送信連番の評価は全ゼロの指令の判定より前に行う。
+      updateSequenceTracker(&st.seq_tracker, cmd);
       if (commandSlotIsEmpty(cmd)) continue;
-      memcpy(robots[robot_id].command, cmd, kCmdSize);
-      robots[robot_id].has_command = true;
-      robots[robot_id].command_time_ms = clock.nowMs();
+      memcpy(st.command, cmd, kCmdSize);
+      st.has_command = true;
+      st.command_time_ms = clock.nowMs();
+      const uint64_t rx_mono = orion::monotonicNowMs();
+      st.command_rx_mono_ms = rx_mono;
+      if (st.has_prev_cmd_mono) {
+        const uint16_t interval = orion::saturatingAgeMs(true, st.prev_cmd_mono_ms, rx_mono);
+        if (interval > st.command_interval_max_ms) st.command_interval_max_ms = interval;
+      }
+      st.prev_cmd_mono_ms = rx_mono;
+      st.has_prev_cmd_mono = true;
+      st.command_count = static_cast<uint16_t>(st.command_count + 1);
     }
   };
 
@@ -665,9 +729,14 @@ int main(int argc, char * argv[])
         if (n < 0) break;
         if (!orion::sim_feedback::adaptSimulatorFeedback(
               fb, static_cast<size_t>(n), opt.simulator_feedback_format, crane_feedback,
-              robots[id].feedback_pos)) continue;
+              robots[id].feedback_pos)) {
+          robots[id].feedback_discard_count = static_cast<uint16_t>(robots[id].feedback_discard_count + 1);
+          continue;
+        }
+        robots[id].feedback_check_counter = decodeFeedbackCheckCounter(crane_feedback);
         robots[id].has_feedback = true;
         robots[id].feedback_time_ms = clock.nowMs();
+        robots[id].feedback_rx_mono_ms = orion::monotonicNowMs();
 
         if (relay_sock >= 0) {
           sendto(relay_sock, crane_feedback, kFeedbackSize, 0, reinterpret_cast<struct sockaddr *>(&robots[id].relay_dst), sizeof(robots[id].relay_dst));
@@ -709,6 +778,22 @@ int main(int argc, char * argv[])
         const bool stale = orion::isCommandStale(st.has_command, st.command_time_ms, now_ms, opt.control);
         out_slot[0] = static_cast<uint8_t>(slot);
         buildPassthroughSlot(out_slot + 1, st, stale, opt.vision_echo_feedback);
+        st.last_pos_ctrl_active = false;
+        st.last_diag_reason = 0;
+        st.last_stop_emergency_out = (out_slot[1 + FLAGS] & (1u << STOP_EMERGENCY)) != 0;
+        st.last_ff_rejected = false;
+        st.tx_check_counter = out_slot[1 + CHECK_COUNTER];
+        if (!stale && cmd.control_mode == POLAR_VELOCITY_TARGET_MODE) {
+          st.last_output_r = cmd.mode_args.polar_velocity.target_global_velocity_r;
+          st.last_output_theta = cmd.mode_args.polar_velocity.target_global_velocity_theta;
+        } else {
+          st.last_output_r = 0.f;
+          st.last_output_theta = 0.f;
+        }
+        st.last_target_x = 0.f;
+        st.last_target_y = 0.f;
+        st.last_target_speed = 0.f;
+        st.last_path_remaining = 0.f;
         // 素通し中は制御器が呼ばれないので、ここで状態を捨てる。残したまま mode 4 へ
         // 戻ると、素通しだった間の古い積分と古い位置が 1 周期目に効いてしまう。
         orion::resetPositionControllerState(&st.control_state);
@@ -752,9 +837,83 @@ int main(int argc, char * argv[])
 
       out_slot[0] = static_cast<uint8_t>(slot);
       buildSlot(out_slot + 1, st, out, check_counter, opt.vision_echo_feedback);
+      st.last_pos_ctrl_active = true;
+      st.last_diag_reason = static_cast<uint8_t>(out.reason);
+      st.last_stop_emergency_out = (out_slot[1 + FLAGS] & (1u << STOP_EMERGENCY)) != 0;
+      st.last_ff_rejected = out.feedforward_rejected;
+      st.tx_check_counter = out_slot[1 + CHECK_COUNTER];
+      st.last_output_r = out.polar_velocity_r;
+      st.last_output_theta = out.polar_velocity_theta;
+      st.last_target_x = cmd.target_global_pos[0];
+      st.last_target_y = cmd.target_global_pos[1];
+      st.last_target_speed = out.feedforward_rejected
+                               ? 0.f
+                               : hypotf(cmd.mode_args.position_target.terminal_velocity_x,
+                                        cmd.mode_args.position_target.terminal_velocity_y);
+      st.last_path_remaining = st.has_feedback
+                                 ? hypotf(st.last_target_x - st.feedback_pos[0], st.last_target_y - st.feedback_pos[1])
+                                 : 0.f;
     }
 
     sendto(out_sock, tx, kPacketSize, 0, reinterpret_cast<struct sockaddr *>(&out_addr), sizeof(out_addr));
+  };
+
+  auto sendDiagPackets = [&]() {
+    const uint64_t now_mono = orion::monotonicNowMs();
+    for (int id : opt.robot_ids) {
+      RobotState & st = robots[id];
+      bool is_periodic = false;
+      if (!st.diag_emitter.shouldSend(now_mono, st.last_diag_reason, opt.control, &is_periodic)) continue;
+
+      orion::DiagSnapshot snap;
+      snap.reason = st.last_diag_reason;
+      uint8_t flags = 0;
+      if (st.last_stop_emergency_out) flags |= (1u << orion::kDiagFlagStopEmergencyOut);
+      if (st.last_pos_ctrl_active && (st.command[FLAGS] & (1u << kFlagPathValidBit)) != 0) {
+        flags |= (1u << orion::kDiagFlagPathRejected);
+      }
+      if (st.last_ff_rejected) flags |= (1u << orion::kDiagFlagFeedforwardRejected);
+      if (!st.last_pos_ctrl_active) flags |= (1u << orion::kDiagFlagPassthrough);
+      if (orion::isBuildDirty()) flags |= (1u << orion::kDiagFlagBuildDirty);
+      snap.flags = flags;
+      snap.control_mode = st.has_command ? st.command[CONTROL_MODE] : 0;
+      snap.uptime_ms = static_cast<uint32_t>(now_mono - start_mono_ms);
+      memcpy(snap.build_id, build_id, 4);
+      snap.command_check_counter = st.has_command ? st.command[CHECK_COUNTER] : 0;
+      snap.tx_check_counter = st.tx_check_counter;
+      snap.feedback_check_counter = st.has_feedback ? st.feedback_check_counter : 0;
+      snap.path_header = (st.has_command && (st.command[FLAGS] & (1u << kFlagPathValidBit)) != 0)
+                           ? st.command[kPathHeaderOffset]
+                           : 0;
+      snap.command_sequence = st.seq_tracker.last_valid_seq;
+      snap.command_age_ms = orion::saturatingAgeMs(st.has_command, st.command_rx_mono_ms, now_mono);
+      snap.command_interval_max_ms = st.command_interval_max_ms;
+      snap.feedback_age_ms = orion::saturatingAgeMs(st.has_feedback, st.feedback_rx_mono_ms, now_mono);
+      snap.command_count = st.command_count;
+      snap.command_lost_count = st.seq_tracker.lost_count;
+      snap.command_discard_count = st.command_discard_count;
+      snap.feedback_discard_count = st.feedback_discard_count;
+      snap.config_accept_count = st.config_accept_count;
+      snap.config_reject_count = st.config_reject_count;
+      snap.output_velocity_r = st.last_output_r;
+      snap.output_velocity_theta = st.last_output_theta;
+      if (st.has_feedback) {
+        snap.position_x = st.feedback_pos[0];
+        snap.position_y = st.feedback_pos[1];
+      }
+      snap.target_x = st.last_target_x;
+      snap.target_y = st.last_target_y;
+      snap.target_speed = st.last_target_speed;
+      snap.path_remaining = st.last_path_remaining;
+      snap.config = opt.control;
+
+      uint8_t diag_buf[orion::kDiagPacketSize];
+      orion::encodeDiagPacket(snap, diag_buf);
+      sendto(diag_sock, diag_buf, sizeof(diag_buf), 0, reinterpret_cast<const sockaddr *>(&st.diag_dst), sizeof(st.diag_dst));
+      if (is_periodic) {
+        st.command_interval_max_ms = 0;
+      }
+    }
   };
 
   uint64_t loop_count = 0;
@@ -768,11 +927,24 @@ int main(int argc, char * argv[])
     // 受信・検証・適用・ログは実機の forward_ai_cmd_v2 と共有する (config_packet.h)。
     // cm4_sim は 11 台を 1 プロセスで代行するので、設定はプロセス全体へ適用される。
     // 台ごとに別のゲインを試すときは --robot-ids と --config-port を分けて起動する。
-    orion::drainConfigSocket(config_sock, opt.robot_ids.data(), opt.robot_ids.size(), &opt.control, &config_receiver);
+    orion::drainConfigSocketWithCallback(
+      config_sock, opt.robot_ids.data(), opt.robot_ids.size(), &opt.control, &config_receiver,
+      [&](bool accepted, uint8_t dst_id) {
+        for (int id : opt.robot_ids) {
+          if (dst_id == orion::kConfigPacketBroadcastId || static_cast<int>(dst_id) == id) {
+            if (accepted) {
+              robots[id].config_accept_count = static_cast<uint16_t>(robots[id].config_accept_count + 1);
+            } else {
+              robots[id].config_reject_count = static_cast<uint16_t>(robots[id].config_reject_count + 1);
+            }
+          }
+        }
+      });
     drainCraneInput();
     applyDeliveredCommands();
     drainFeedback();
     sendControlDatagram();
+    sendDiagPackets();
     loop_count++;
     usleep(period_us);
   }
@@ -794,6 +966,7 @@ int main(int argc, char * argv[])
   }
   fflush(stdout);
 
+  close(diag_sock);
   close(config_sock);
   close(out_sock);
   if (relay_sock >= 0) close(relay_sock);

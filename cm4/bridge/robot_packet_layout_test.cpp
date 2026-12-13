@@ -22,6 +22,8 @@
 #include <string.h>
 
 #include "config_packet.h"
+#include "diag_packet.h"
+#include "robot_command_ops.h"
 #include "robot_packet.h"
 #include "robot_feedback_packet.h"
 
@@ -370,6 +372,138 @@ static void testUInt16Fields(void)
 // C++ 側は static_assert でレイアウトを固定しているが、Python テスト
 // (packet_codec.py) が独自に持つ表は誰も検査していなかった。ここから出力させて
 // test_packet_codec.py が突き合わせることで、Python 側も同じ保護下に入る。
+void testConfigPacketV3AndV2()
+{
+  orion::PositionControllerConfig cfg;
+  const int ids[] = {0, 3};
+
+  // v3 (40B) 受理
+  uint8_t v3[orion::kConfigPacketSizeV3] = {};
+  memcpy(v3, "OC4C", 4);
+  v3[4] = orion::kConfigPacketVersionV3;
+  v3[5] = 3;
+  auto write_f32 = [](uint8_t * dst, float f) { memcpy(dst, &f, sizeof(f)); };
+  write_f32(&v3[8], 4.5f);
+  write_f32(&v3[12], 5.0f);
+  write_f32(&v3[16], 0.02f);
+  write_f32(&v3[20], 0.1f);
+  write_f32(&v3[24], 0.05f);
+  write_f32(&v3[28], 2.5f);
+  write_f32(&v3[32], 3.2f);
+  write_f32(&v3[36], 0.45f);
+  check(orion::decodeConfigPacket(v3, sizeof(v3), ids, 2, &cfg) == orion::ConfigPacketStatus::Applied, "config v3 accepted");
+  check(fabsf(cfg.lateral_acceleration - 2.5f) < 1e-6f, "config v3 lateral_acceleration");
+  check(fabsf(cfg.path_deceleration - 3.2f) < 1e-6f, "config v3 path_deceleration");
+  check(fabsf(cfg.lookahead_distance - 0.45f) < 1e-6f, "config v3 lookahead_distance");
+
+  // v2 (28B) を受けても追加 3 項目は変わらない
+  uint8_t v2[orion::kConfigPacketSize] = {};
+  memcpy(v2, "OC4C", 4);
+  v2[4] = orion::kConfigPacketVersion;
+  v2[5] = 0xFF;
+  write_f32(&v2[8], 2.0f);
+  write_f32(&v2[12], 3.0f);
+  write_f32(&v2[16], 0.01f);
+  write_f32(&v2[20], 0.0f);
+  write_f32(&v2[24], 0.0f);
+  check(orion::decodeConfigPacket(v2, sizeof(v2), ids, 2, &cfg) == orion::ConfigPacketStatus::Applied, "config v2 accepted");
+  check(fabsf(cfg.lateral_acceleration - 2.5f) < 1e-6f, "config v2 keeps lateral_acceleration");
+  check(fabsf(cfg.path_deceleration - 3.2f) < 1e-6f, "config v2 keeps path_deceleration");
+  check(fabsf(cfg.lookahead_distance - 0.45f) < 1e-6f, "config v2 keeps lookahead_distance");
+
+  // v3 で追加項目が範囲外なら全体が拒否され、既存値も変わらない
+  write_f32(&v3[28], 0.05f);  // < 0.1
+  check(orion::decodeConfigPacket(v3, sizeof(v3), ids, 2, &cfg) == orion::ConfigPacketStatus::OutOfRange, "config v3 out of range rejected");
+  check(fabsf(cfg.position_gain - 2.0f) < 1e-6f, "config v3 reject keeps kp");
+
+  // サイズとバージョンの不一致
+  check(orion::decodeConfigPacket(v3, 28, ids, 2, &cfg) == orion::ConfigPacketStatus::WrongSize, "config v3 with 28B rejected");
+}
+
+void testSequenceAndSanitize()
+{
+  SequenceTracker tr;
+  uint8_t cmd[64] = {};
+  cmd[FLAGS] = (1u << kFlagSequenceValidBit);
+  cmd[kTxSequenceOffset] = 0x00;
+  cmd[kTxSequenceOffset + 1] = 0x0A;  // 10
+  updateSequenceTracker(&tr, cmd);
+  check(tr.has_base && tr.lost_count == 0, "seq initial no loss");
+
+  // 13 -> 2 個欠落
+  cmd[kTxSequenceOffset + 1] = 13;
+  updateSequenceTracker(&tr, cmd);
+  check(tr.lost_count == 2 && tr.last_seq == 13, "seq lost 2");
+
+  // 12 -> 1 個後戻り (順序入れ替わり): 数えず基準不変
+  cmd[kTxSequenceOffset + 1] = 12;
+  updateSequenceTracker(&tr, cmd);
+  check(tr.lost_count == 2 && tr.last_seq == 13, "seq out of order ignored");
+
+  // 3000 -> 再起動扱い: 数えず基準更新
+  cmd[kTxSequenceOffset] = (3000 >> 8) & 0xFF;
+  cmd[kTxSequenceOffset + 1] = 3000 & 0xFF;
+  updateSequenceTracker(&tr, cmd);
+  check(tr.lost_count == 2 && tr.last_seq == 3000, "seq restart resets base");
+
+  // SEQUENCE_VALID=0 -> 基準リセット、次の SEQUENCE_VALID=1 は数えない
+  cmd[FLAGS] = 0;
+  updateSequenceTracker(&tr, cmd);
+  check(!tr.has_base && tr.last_valid_seq == 0, "seq invalid resets");
+
+  // sanitizeOutgoingCommand: mode 4 で byte 38..60 と 61..62 がクリアされる
+  uint8_t m4[64] = {};
+  m4[CONTROL_MODE] = POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE;
+  m4[FLAGS] = (1u << kFlagPathValidBit) | (1u << kFlagSequenceValidBit) | (1u << IS_VISION_AVAILABLE);
+  m4[38] = 0x42;
+  m4[60] = 0x99;
+  m4[61] = 0x12;
+  m4[62] = 0x34;
+  sanitizeOutgoingCommand(m4, POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE, m4[FLAGS]);
+  check(m4[FLAGS] == (1u << IS_VISION_AVAILABLE), "sanitize clears bit 6 and 7");
+  check(m4[38] == 0 && m4[60] == 0 && m4[61] == 0 && m4[62] == 0, "sanitize zeros mode4 path and seq");
+
+  // mode 5 で bit 6 が立っていても byte 38..39 を消さない
+  uint8_t m5[64] = {};
+  m5[CONTROL_MODE] = 5;
+  m5[FLAGS] = (1u << kFlagPathValidBit) | (1u << kFlagSequenceValidBit);
+  m5[38] = 0xAB;
+  m5[39] = 0xCD;
+  m5[61] = 0x12;
+  m5[62] = 0x34;
+  sanitizeOutgoingCommand(m5, 5, m5[FLAGS]);
+  check(m5[FLAGS] == 0, "sanitize mode5 clears bit 6 and 7");
+  check(m5[38] == 0xAB && m5[39] == 0xCD, "sanitize mode5 preserves byte 38..39");
+  check(m5[61] == 0 && m5[62] == 0, "sanitize mode5 zeros seq");
+}
+
+void testDiagPacketLayout()
+{
+  orion::DiagSnapshot s;
+  s.reason = 1;
+  s.flags = (1u << orion::kDiagFlagBuildDirty) | (1u << orion::kDiagFlagPathRejected);
+  s.control_mode = 4;
+  s.uptime_ms = 0x12345678u;
+  s.build_id[0] = 0xDE;
+  s.build_id[1] = 0xAD;
+  s.build_id[2] = 0xBE;
+  s.build_id[3] = 0xEF;
+  s.command_sequence = 42;
+  s.config.lateral_acceleration = 2.25f;
+  s.config.path_deceleration = 1.75f;
+  s.config.lookahead_distance = 0.35f;
+
+  uint8_t buf[orion::kDiagPacketSize];
+  orion::encodeDiagPacket(s, buf);
+  check(buf[0] == 1 && buf[1] == 1 && buf[2] == s.flags && buf[3] == 4, "diag header bytes");
+  check(buf[4] == 0x78 && buf[5] == 0x56 && buf[6] == 0x34 && buf[7] == 0x12, "diag uptime_ms LE");
+  check(buf[8] == 0xDE && buf[11] == 0xEF, "diag build_id order");
+  check(buf[16] == 42 && buf[17] == 0, "diag command_sequence LE");
+  float la = 0.f;
+  memcpy(&la, &buf[88], 4);
+  check(fabsf(la - 2.25f) < 1e-6f, "diag lateral_acceleration");
+}
+
 void dumpOffsets(void)
 {
   printf("CMD_SIZE=%d\n", (int)sizeof(RobotCommandSerializedV2));
@@ -403,7 +537,14 @@ void dumpOffsets(void)
   // Python 側の組み立てがずれたら気付けるようにここへ出す。
   printf("CONFIG_PACKET_SIZE=%d\n", (int)orion::kConfigPacketSize);
   printf("CONFIG_PACKET_VERSION=%d\n", (int)orion::kConfigPacketVersion);
+  printf("CONFIG_PACKET_SIZE_V3=%d\n", (int)orion::kConfigPacketSizeV3);
+  printf("CONFIG_PACKET_VERSION_V3=%d\n", (int)orion::kConfigPacketVersionV3);
   printf("CONFIG_BROADCAST_ID=%d\n", (int)orion::kConfigPacketBroadcastId);
+  printf("PATH_VALID_BIT=%d\n", (int)kFlagPathValidBit);
+  printf("SEQUENCE_VALID_BIT=%d\n", (int)kFlagSequenceValidBit);
+  printf("DIAG_PACKET_SIZE=%d\n", (int)orion::kDiagPacketSize);
+  printf("DIAG_PACKET_VERSION=%d\n", (int)orion::kDiagPacketVersion);
+  printf("DIAG_PORT_BASE=%d\n", (int)orion::kDiagPortBase);
 }
 
 int main(int argc, char * argv[])
@@ -419,6 +560,9 @@ int main(int argc, char * argv[])
   testClamp();
   testUInt16Fields();
   testFeedbackCrc();
+  testConfigPacketV3AndV2();
+  testSequenceAndSanitize();
+  testDiagPacketLayout();
   printf("\n%s (%d failure%s)\n", g_failures == 0 ? "PASS" : "FAIL", g_failures, g_failures == 1 ? "" : "s");
   return g_failures == 0 ? 0 : 1;
 }

@@ -35,6 +35,10 @@ struct PositionControllerConfig
   // 目標位置の許容誤差 [m]。crane では PositionTargetMode.position_tolerance として
   // プランナが決めるが65バイトの指令には載らないのでCM4側の設定値にする。
   float position_tolerance = 0.01f;
+  // 経路追従・設定パケット v3 の拡張項目（v2 受信時は現在値を維持する）。
+  float lateral_acceleration = 1.3f;  // [m/s^2] (0.1..10.0)
+  float path_deceleration = 1.2f;     // [m/s^2] (0.1..20.0)
+  float lookahead_distance = 0.3f;    // [m]     (0.05..1.0)
   // crane からのパケットが途絶してから速度指令をゼロにするまで [ms]。
   //
   // 新構成では check_counter を CM4 が採番するため、G474 の connected_ai は

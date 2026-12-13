@@ -102,4 +102,9 @@ inline bool decodeFeedbackPosition(const void * buf, size_t size, float out_pos[
   return true;
 }
 
+inline uint8_t decodeFeedbackCheckCounter(const void * buf)
+{
+  return static_cast<const uint8_t *>(buf)[3];
+}
+
 #endif  // ORION_CM4__BRIDGE__ROBOT_FEEDBACK_PACKET_H_

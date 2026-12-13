@@ -43,6 +43,7 @@
 
 #include "../control/position_controller.h"
 #include "config_packet.h"
+#include "diag_packet.h"
 #include "robot_command_ops.h"
 #include "robot_feedback_packet.h"
 #include "robot_packet.h"
@@ -186,6 +187,26 @@ int get_machine_id()
     return y_value - 100;
   }
   return -1;
+}
+
+std::string get_wlan0_ip()
+{
+  ifaddrs * ifaddr = nullptr;
+  if (getifaddrs(&ifaddr) == -1) return "";
+  std::string result;
+  for (auto * ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
+    if (!ifa || !ifa->ifa_addr) continue;
+    if (std::strcmp(ifa->ifa_name, "wlan0") != 0) continue;
+    if (ifa->ifa_addr->sa_family != AF_INET) continue;
+    auto * sa = reinterpret_cast<sockaddr_in *>(ifa->ifa_addr);
+    char buf[INET_ADDRSTRLEN] = {};
+    if (inet_ntop(AF_INET, &sa->sin_addr, buf, sizeof(buf))) {
+      result = buf;
+    }
+    break;
+  }
+  freeifaddrs(ifaddr);
+  return result;
 }
 
 // 問い合わせのあったオプション名をそのまま「既知オプション」の正本にする。
@@ -360,6 +381,8 @@ void printUsage()
     "  --local-cam-port <port>     ローカルカメラ受信ポート (既定 8890)\n"
     "  --feedback-port <port>      G474 feedback の loopback 受信ポート (既定 50000+100+id)\n"
     "  --config-port <port>        crane からの位置制御設定パケット受信ポート (既定 %d)\n"
+    "  --diag-port <port>          CM4 診断パケット送信先ポート (既定 50300+id)\n"
+    "  --multicast-if <ip>         診断 multicast の送出インタフェース (既定: wlan0 IP)\n"
     "  --tx-rate-hz <hz>           位置制御パスの UART 送信レート (既定 %d)\n"
     "  --timing-trace <path>       UDP/UART timing CSV (新規ファイルのみ)\n"
     "  --timing-seconds <seconds>  timing trace 記録時間 (既定 30 秒)\n"
@@ -439,6 +462,9 @@ int main(int argc, char * argv[])
   // --kp / --decel / --tolerance は起動時の初期値。crane が設定パケットを送ってくると
   // 稼働中に上書きされる (config_packet.h)。タイムアウト 2 つは遠隔から変えられない。
   int config_port = getIntOption(argc, argv, "--config-port", orion::kDefaultConfigPort);
+  int diag_port = getIntOption(argc, argv, "--diag-port", orion::kDiagPortBase + machine_id);
+  const std::string default_multicast_if = get_wlan0_ip();
+  const char * multicast_if_opt = getStringOption(argc, argv, "--multicast-if", default_multicast_if.c_str());
 
   // 全オプションの問い合わせが終わったここで検証する。
   if (!validateOptions(argc, argv)) return 1;
@@ -549,6 +575,10 @@ int main(int argc, char * argv[])
   const int config_sock = orion::openConfigSocket(config_port);
   if (config_sock < 0) return 1;
 
+  const int diag_sock = orion::openDiagMulticastSocket(multicast_if_opt ? multicast_if_opt : "");
+  if (diag_sock < 0) return 1;
+  const sockaddr_in diag_dst = orion::makeDiagDestAddr(machine_id, diag_port - machine_id);
+
   boost::asio::io_service io;
   boost::asio::serial_port serial(io, serial_port_path);
   serial.set_option(boost::asio::serial_port_base::baud_rate(uart_baudrate));
@@ -574,6 +604,19 @@ int main(int argc, char * argv[])
 
   uint64_t rx_discard_count = 0;
   uint64_t feedback_discard_count = 0;
+  uint16_t command_count = 0;
+  uint16_t command_interval_max_ms = 0;
+  uint64_t command_rx_mono_ms = 0;
+  bool has_prev_cmd_mono = false;
+  uint64_t prev_cmd_mono_ms = 0;
+  uint64_t feedback_rx_mono_ms = 0;
+  uint8_t feedback_check_counter = 0;
+  uint8_t last_tx_check_counter = 0;
+  SequenceTracker seq_tracker;
+  orion::DiagEmitter diag_emitter;
+  uint8_t build_id[4] = {};
+  orion::getBuildId(build_id);
+  const uint64_t start_mono_ms = orion::monotonicNowMs();
   orion::ConfigReceiver config_receiver;
   // 位置制御の積分・微分の状態。実機は 1 プロセス 1 台なのでここに 1 つ持つ。
   orion::PositionControllerState control_state;
@@ -664,8 +707,10 @@ int main(int argc, char * argv[])
           timing_trace.socket_drop_total});
         continue;
       }
-      if (!commandSlotIsEmpty((const uint8_t *)&ai_cmd_buf[1])) {
-        const uint8_t * command = (const uint8_t *)&ai_cmd_buf[1];
+      const uint8_t * command = (const uint8_t *)&ai_cmd_buf[1];
+      // 送信連番の評価は全ゼロの指令の判定より前に行う。
+      updateSequenceTracker(&seq_tracker, command);
+      if (!commandSlotIsEmpty(command)) {
         if (timing_trace.enabled) {
           trace_valid_self = true;
           trace_counter = command[CHECK_COUNTER];
@@ -675,6 +720,15 @@ int main(int argc, char * argv[])
         memcpy(latest_cmd, command, AI_CMD_V2_SIZE);
         has_command = true;
         command_time_ms = now_ms;
+        const uint64_t rx_mono = orion::monotonicNowMs();
+        command_rx_mono_ms = rx_mono;
+        if (has_prev_cmd_mono) {
+          const uint16_t interval = orion::saturatingAgeMs(true, prev_cmd_mono_ms, rx_mono);
+          if (interval > command_interval_max_ms) command_interval_max_ms = interval;
+        }
+        prev_cmd_mono_ms = rx_mono;
+        has_prev_cmd_mono = true;
+        command_count = static_cast<uint16_t>(command_count + 1);
         if (timing_trace.enabled) {
           latest_rx_kernel_ns = rx_kernel_ns;
           latest_rx_sequence = trace_sequence;
@@ -718,8 +772,10 @@ int main(int argc, char * argv[])
         feedback_discard_count++;
         continue;
       }
+      feedback_check_counter = decodeFeedbackCheckCounter(feedback_buf);
       has_feedback = true;
       feedback_time_ms = now_ms;
+      feedback_rx_mono_ms = orion::monotonicNowMs();
     }
 
     // --- ローカルカメラ ---
@@ -803,11 +859,16 @@ int main(int argc, char * argv[])
     }
 
     // 機種不一致、Atlasでの位置制御、OrionでのAtlas専用要求は停止へ変換する。
-    if (machine_mismatch || (atlas && rx_control_mode == POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE) ||
-        (!atlas && (latest_cmd[FLAGS] & 0x30))) {
+    const bool forced_stop = machine_mismatch ||
+                             (atlas && rx_control_mode == POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE) ||
+                             (!atlas && (latest_cmd[FLAGS] & 0x30));
+    if (forced_stop) {
       applyPolarVelocity(reinterpret_cast<uint8_t *>(uart_tx_buf), 0, 0);
       applySafetyStop(reinterpret_cast<uint8_t *>(uart_tx_buf));
     }
+
+    // Main へ渡す前に FLAGS bit 6・7 と対応する拡張領域をクリアする。
+    sanitizeOutgoingCommand(reinterpret_cast<uint8_t *>(uart_tx_buf), rx_control_mode, static_cast<uint8_t>(latest_cmd[FLAGS]));
 
     // cksum計算
     uart_tx_buf[UART_PACKET_SIZE - 1] = calc_check_sum(uart_tx_buf, UART_PACKET_SIZE);
@@ -868,6 +929,94 @@ int main(int argc, char * argv[])
         printParcedData(uart_tx_buf);
       }
     }
+    if (do_send) {
+      last_tx_check_counter = static_cast<uint8_t>(uart_tx_buf[CHECK_COUNTER]);
+    }
+
+    // --- CM4 診断パケット送信 (20 Hz + 変化時最小 20 ms 間隔) ---
+    {
+      const uint64_t now_mono = orion::monotonicNowMs();
+      const uint8_t diag_reason = position_control_active ? static_cast<uint8_t>(control_out.reason) : 0;
+      bool is_periodic = false;
+      if (diag_emitter.shouldSend(now_mono, diag_reason, control_config, &is_periodic)) {
+        orion::DiagSnapshot snap;
+        snap.reason = diag_reason;
+        uint8_t flags = 0;
+        if ((static_cast<uint8_t>(uart_tx_buf[FLAGS]) & (1u << STOP_EMERGENCY)) != 0) {
+          flags |= (1u << orion::kDiagFlagStopEmergencyOut);
+        }
+        if (position_control_active && (static_cast<uint8_t>(latest_cmd[FLAGS]) & (1u << kFlagPathValidBit)) != 0) {
+          flags |= (1u << orion::kDiagFlagPathRejected);
+        }
+        if (position_control_active && control_out.feedforward_rejected) {
+          flags |= (1u << orion::kDiagFlagFeedforwardRejected);
+        }
+        if (!position_control_active) {
+          flags |= (1u << orion::kDiagFlagPassthrough);
+        }
+        if (orion::isBuildDirty()) {
+          flags |= (1u << orion::kDiagFlagBuildDirty);
+        }
+        snap.flags = flags;
+        snap.control_mode = has_command ? rx_control_mode : 0;
+        snap.uptime_ms = static_cast<uint32_t>(now_mono - start_mono_ms);
+        memcpy(snap.build_id, build_id, 4);
+        snap.command_check_counter = has_command ? static_cast<uint8_t>(latest_cmd[CHECK_COUNTER]) : 0;
+        snap.tx_check_counter = last_tx_check_counter;
+        snap.feedback_check_counter = has_feedback ? feedback_check_counter : 0;
+        snap.path_header = (has_command && (static_cast<uint8_t>(latest_cmd[FLAGS]) & (1u << kFlagPathValidBit)) != 0)
+                             ? static_cast<uint8_t>(latest_cmd[kPathHeaderOffset])
+                             : 0;
+        snap.command_sequence = seq_tracker.last_valid_seq;
+        snap.command_age_ms = orion::saturatingAgeMs(has_command, command_rx_mono_ms, now_mono);
+        snap.command_interval_max_ms = command_interval_max_ms;
+        snap.feedback_age_ms = orion::saturatingAgeMs(has_feedback, feedback_rx_mono_ms, now_mono);
+        snap.command_count = command_count;
+        snap.command_lost_count = seq_tracker.lost_count;
+        snap.command_discard_count = static_cast<uint16_t>(rx_discard_count);
+        snap.feedback_discard_count = static_cast<uint16_t>(feedback_discard_count);
+        snap.config_accept_count = static_cast<uint16_t>(config_receiver.applied_count);
+        snap.config_reject_count = static_cast<uint16_t>(config_receiver.rejected_count);
+
+        if (position_control_active && !forced_stop) {
+          snap.output_velocity_r = control_out.polar_velocity_r;
+          snap.output_velocity_theta = control_out.polar_velocity_theta;
+        } else if (!position_control_active && has_command && !forced_stop && rx_control_mode == POLAR_VELOCITY_TARGET_MODE) {
+          PolarVelocityModeArgs args;
+          PolarVelocityModeArgs_init(&args, reinterpret_cast<const uint8_t *>(&latest_cmd[CONTROL_MODE_ARGS]));
+          snap.output_velocity_r = args.target_global_velocity_r;
+          snap.output_velocity_theta = args.target_global_velocity_theta;
+        }
+
+        if (has_feedback) {
+          snap.position_x = feedback_pos[0];
+          snap.position_y = feedback_pos[1];
+        }
+        if (position_control_active) {
+          RobotCommandSerializedV2 serialized;
+          memcpy(serialized.data, latest_cmd, AI_CMD_V2_SIZE);
+          const RobotCommandV2 cmd = RobotCommandSerializedV2_deserialize(&serialized);
+          snap.target_x = cmd.target_global_pos[0];
+          snap.target_y = cmd.target_global_pos[1];
+          if (!control_out.feedforward_rejected) {
+            snap.target_speed = std::hypot(cmd.mode_args.position_target.terminal_velocity_x,
+                                           cmd.mode_args.position_target.terminal_velocity_y);
+          }
+          if (has_feedback) {
+            snap.path_remaining = std::hypot(snap.target_x - snap.position_x, snap.target_y - snap.position_y);
+          }
+        }
+        snap.config = control_config;
+
+        uint8_t diag_buf[orion::kDiagPacketSize];
+        orion::encodeDiagPacket(snap, diag_buf);
+        sendto(diag_sock, diag_buf, sizeof(diag_buf), 0, reinterpret_cast<const sockaddr *>(&diag_dst), sizeof(diag_dst));
+        if (is_periodic) {
+          command_interval_max_ms = 0;
+        }
+      }
+    }
+
     pre_reason = control_out.reason;
     pre_ff_rejected = control_out.feedforward_rejected;
     // passthrough のゲートと表示の両方が crane 由来の check_counter を見る。
@@ -879,6 +1028,7 @@ int main(int argc, char * argv[])
 
   finishTimingTrace(&timing_trace);
 
+  close(diag_sock);
   close(config_sock);
   close(local_cam_sock);
   close(ai_cmd_sock);

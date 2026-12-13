@@ -12,7 +12,9 @@ crane・simulator-cliとの入力・出力形式、ポート、feedback条件、
 ./cm4/bin/cm4_sim.out --robot-ids 0 --in-port-base 12400 --out-port 12346 --feedback-port-base 50100
 ```
 
-`--robot-ids`は担当IDの一覧、`--in-port-base`は機体別入力ポートの基点である。設定パケットは`--config-port`で受け、プロセス全体へ適用する。別のゲインを機体ごとに試すときは担当IDと設定ポートを分けてプロセスを起動する。
+`--robot-ids`は担当IDの一覧、`--in-port-base`は機体別入力ポートの基点である。設定パケットは`--config-port`でversion 2（28 B）とversion 3（40 B）の両方を受け、プロセス全体へ適用する。設定受理・拒否の累計は機体ごとに記録する。別のゲインを機体ごとに試すときは担当IDと設定ポートを分けてプロセスを起動する。
+
+診断パケット（100 B）は`224.5.20.(100 + id):(--diag-port-base + id)`（既定`50300 + id`）へ20 Hzの定期送信と状態・設定変化時の送信を行う。simulator-cliへ渡す出力では`FLAGS`のbit 6・7と対応領域をクリアする。
 
 simulator-cli、cm4_sim、craneの順で起動し、各ツールの宛先をspecsの接続契約へ揃える。外部リポジトリの起動オプションはそのリポジトリの手順を参照する。craneのfeedback受信をmulticastへ設定し、CM4相当と同じunicastを取り合わないようにする。
 
