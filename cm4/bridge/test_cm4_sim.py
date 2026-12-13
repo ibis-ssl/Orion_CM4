@@ -89,7 +89,7 @@ def build_feedback(robot_id, counter, x, y):
     framework PR #4 (2026-09-13 マージ) で実機フォーマットに揃ったので、
     byte 2 は定数 10、byte 14 は tx_cycle_count、byte 60..63 は 0 である。
     robot_id は宛先ポートの選択にだけ使い、パケットには載らない。
-    cm4_sim が読むのは byte 44..51 だけなので制御には影響しない。
+    明示的に legacy 入力を選んだ cm4_sim は byte 44..51 を位置として読む。
     """
     d = bytearray(FEEDBACK_SIZE)
     d[0], d[1] = FEEDBACK_SYNC
@@ -147,6 +147,7 @@ class Cm4Sim:
                 "--in-port", str(in_port),
                 "--out-addr", "127.0.0.1", "--out-port", str(out_port),
                 "--feedback-port-base", str(feedback_base),
+                "--simulator-feedback-format", "legacy",
                 "--config-port", str(config_port),
                 "--feedback-relay-port-base", str(relay_port_base),
                 *(() if relay else ("--no-feedback-relay",)),  # 既定ではテストで multicast を出さない
@@ -532,8 +533,8 @@ class Cm4SimSmokeTest(unittest.TestCase):
                     got = data
                     break
             self.assertIsNotNone(got, "multicast 再配信を受信できない")
-            self.assertAlmostEqual(struct.unpack_from("<f", got, 44)[0], 0.5, delta=1e-6)
-            self.assertAlmostEqual(struct.unpack_from("<f", got, 48)[0], -0.25, delta=1e-6)
+            self.assertAlmostEqual(struct.unpack_from("<f", got, 112)[0], 0.5, delta=1e-6)
+            self.assertAlmostEqual(struct.unpack_from("<f", got, 116)[0], -0.25, delta=1e-6)
         finally:
             sim.close()
             mc.close()
