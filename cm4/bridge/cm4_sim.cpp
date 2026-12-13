@@ -1,16 +1,16 @@
 // このファイルはシミュレータ用の CM4 相当プロセスを担当する。
 //
-// crane から機体別の65バイト指令をUDPで受け、実機と同一の
+// crane から機体別ポート (12400+id) で65バイト指令をUDPで受け、実機と同一の
 // position_controller で位置制御ループを閉じ、mode 3 (速度指令) の 715 バイトを
 // simulator-cli へ UDP で送る。simulator-cli は G474 とロボット物理を担当し、
 // 位置制御は行わない。
 //
 //   実機:  crane --UDP:12345 mode4--> ai_cmd_v2.out --UART mode3--> G474
-//   sim :  crane --UDP:12400+id mode4--> cm4_sim    --UDP:12346 mode3--> simulator-cli
+//   sim :  crane --UDP:(12400+id) mode4--> cm4_sim --UDP:12346 mode3--> simulator-cli
 //
 // feedback は simulator-cli から 127.0.0.1:(50100+id) へ届き、実機の
 // robot_feedback.out と同じ multicast 224.5.20.(100+id):(50100+id) へ再配信する。
-// crane と host ツールはそこを見るので、実機と同じポートマップのまま使える。
+// 共通形式を検証し、位置制御にはその位置欄を使う。旧 Simulator 形式は明示指定で受ける。
 //
 // 【制約】制御則は cm4/control/position_controller.cpp を実機バイナリと
 // 同一ソースとしてリンクする。ここに制御則を書いてはならない。
@@ -40,9 +40,9 @@
 #include <vector>
 
 #include "../control/position_controller.h"
+#include "cm4_sim_feedback_adapter.h"
 #include "config_packet.h"
 #include "robot_command_ops.h"
-#include "robot_feedback_packet.h"
 #include "robot_packet.h"
 
 namespace
@@ -51,9 +51,8 @@ namespace
 constexpr int kRobotSlots = 11;
 constexpr int kCmdSize = 64;
 constexpr int kSlotSize = kCmdSize + 1;
-constexpr int kInputPacketSize = kSlotSize;  // CHECK_COUNTER 1B + 指令64B
+constexpr int kInputPacketSize = kSlotSize;  // craneからの自機宛てユニキャスト: 65B
 constexpr int kPacketSize = kSlotSize * kRobotSlots;  // simulator-cliへの出力: 715B
-// feedback のレイアウトと位置の取り出しは robot_feedback_packet.h が正本。
 constexpr int kFeedbackSize = FEEDBACK_PACKET_SIZE;
 
 constexpr uint8_t kEmptySlotRobotId = 0xFF;  // 担当しないスロットの印
@@ -74,6 +73,8 @@ struct Options
   // 再配信先は入力ポートと独立。simulator-cli の feedback を別ポートで受けても、
   // crane の crane_robot_receiver は 50100+id 固定なので再配信先は動かせない。
   int feedback_relay_port_base = 50100;
+  // 入力形式は構成で指定し、チェックサムから推測しない。
+  orion::sim_feedback::FeedbackFormat simulator_feedback_format = orion::sim_feedback::FeedbackFormat::Common;
   // feedback 再配信の送出インタフェース。既定でループバックに固定する。
   //
   // 省略して IP_MULTICAST_IF を設定しないと、OS は既定ルートのインタフェース
@@ -107,10 +108,12 @@ void printUsage(const char * argv0)
     "使い方: %s [オプション]\n"
     "\n"
     "  --robot-ids 0,1,2         担当するスロット (既定: 0..10 の全 11 台)\n"
-    "  --in-port-base 12400      機体IDごとの入力ポート (base+id)\n"
+    "  --in-port-base 12400      crane からの65B指令を受ける UDP ポート基準 (12400+id)\n"
     "  --out-addr 127.0.0.1      simulator-cli の待つアドレス\n"
     "  --out-port 12346          simulator-cli の --ibis-port と揃える\n"
     "  --feedback-port-base 50100 simulator-cli の --ibis-feedback-port-base と揃える\n"
+    "  --simulator-feedback-format legacy|common\n"
+    "                            Simulator feedback 入力形式 (既定: common)、自動判定なし\n"
     "  --feedback-relay-port-base 50100\n"
     "                            multicast 再配信の宛先ポート。crane の\n"
     "                            crane_robot_receiver は 50100+id 固定なので通常は既定のまま\n"
@@ -184,6 +187,17 @@ bool parseOptions(int argc, char * argv[], Options * o)
     } else if (a == "--feedback-port-base") {
       if (!next(&v)) return false;
       o->feedback_port_base = atoi(v);
+    } else if (a == "--simulator-feedback-format") {
+      if (!next(&v)) return false;
+      const std::string format = v;
+      if (format == "legacy") {
+        o->simulator_feedback_format = orion::sim_feedback::FeedbackFormat::LegacySimulator;
+      } else if (format == "common") {
+        o->simulator_feedback_format = orion::sim_feedback::FeedbackFormat::Common;
+      } else {
+        fprintf(stderr, "--simulator-feedback-format は legacy か common です\n");
+        return false;
+      }
     } else if (a == "--config-port") {
       if (!next(&v)) return false;
       o->config_port = atoi(v);
@@ -244,10 +258,6 @@ bool parseOptions(int argc, char * argv[], Options * o)
   }
 
   if (o->rate_hz <= 0) o->rate_hz = 1000;
-  if (o->in_port_base < 1 || o->in_port_base + kRobotSlots - 1 > 65535) {
-    fprintf(stderr, "--in-port-base は 1..65525 の範囲で指定してください\n");
-    return false;
-  }
   // --feedback-port-base だけを動かしたときに再配信先が一緒に動くと、
   // crane の crane_robot_receiver (50100+id 固定) から外れて
   // 「再配信が来ない」という誤診を招く。既定のまま据え置く。
@@ -298,7 +308,7 @@ public:
   bool enabled() const { return delay_ms_ > 0.0 || jitter_ms_ > 0.0 || loss_rate_ > 0.0; }
 
   // 受信したパケットを取り込む。捨てた場合は false。
-  bool push(int robot_id, const uint8_t * data, uint64_t now_ms)
+  bool push(uint8_t robot_id, const uint8_t * data, uint64_t now_ms)
   {
     if (loss_rate_ > 0.0) {
       std::uniform_real_distribution<double> coin(0.0, 1.0);
@@ -316,11 +326,10 @@ public:
     }
     if (delay < 0.0) delay = 0.0;
     pushed_++;
-    mixHash(static_cast<uint64_t>(robot_id));
     mixHash(static_cast<uint64_t>(delay * 1000.0 + 0.5));
     Entry e;
-    e.robot_id = robot_id;
     e.deliver_ms = now_ms + static_cast<uint64_t>(delay + 0.5);
+    e.robot_id = robot_id;
     memcpy(e.data, data, kInputPacketSize);
     queue_.push_back(e);
     // ジッタで順序が入れ替わりうるので配送時刻順に保つ
@@ -329,10 +338,10 @@ public:
   }
 
   // 期限の到来したパケットを 1 つ取り出す。無ければ false。
-  bool pop(uint64_t now_ms, int * robot_id, uint8_t * out)
+  bool pop(uint64_t now_ms, uint8_t * out_robot_id, uint8_t * out)
   {
     if (queue_.empty() || queue_.front().deliver_ms > now_ms) return false;
-    *robot_id = queue_.front().robot_id;
+    *out_robot_id = queue_.front().robot_id;
     memcpy(out, queue_.front().data, kInputPacketSize);
     queue_.pop_front();
     return true;
@@ -353,8 +362,8 @@ private:
 
   struct Entry
   {
-    int robot_id;
     uint64_t deliver_ms;
+    uint8_t robot_id;
     uint8_t data[kInputPacketSize];
   };
   std::mt19937 rng_;
@@ -372,7 +381,7 @@ private:
 struct RobotState
 {
   bool handled = false;
-  int input_sock = -1;
+  int in_sock = -1;
   int feedback_sock = -1;
 
   // crane から最後に届いたコマンド (64 バイトの生バイト列)。
@@ -534,10 +543,10 @@ int main(int argc, char * argv[])
   RobotState robots[kRobotSlots];
   for (int id : opt.robot_ids) robots[id].handled = true;
 
-  // 機体IDごとに異なるloopbackポートを使う。指令本体に機体IDは含めない。
+  // crane からの入力 (id ごとに機体別ポートで受ける)
   for (int id : opt.robot_ids) {
-    robots[id].input_sock = bindUdp("127.0.0.1", opt.in_port_base + id, /*reuse_addr=*/false);
-    if (robots[id].input_sock < 0) return 1;
+    robots[id].in_sock = bindUdp(nullptr, opt.in_port_base + id, /*reuse_addr=*/false);
+    if (robots[id].in_sock < 0) return 1;
   }
 
   // 設定入力はユニキャストとloopbackの双方を受けるためINADDR_ANYにbindする。
@@ -592,9 +601,10 @@ int main(int argc, char * argv[])
   }
 
   printf("cm4_sim 開始\n");
-  printf("  crane 入力      : 127.0.0.1:%d+id (CHECK_COUNTER + 指令64B)\n", opt.in_port_base);
+  printf("  crane 入力      : 0.0.0.0:%d+id (機体別65B)\n", opt.in_port_base);
   printf("  simulator 出力  : %s:%d (mode 3, 715B)\n", opt.out_addr.c_str(), opt.out_port);
   printf("  feedback 入力   : 127.0.0.1:%d+id\n", opt.feedback_port_base);
+  printf("  feedback 入力形式: %s\n", opt.simulator_feedback_format == orion::sim_feedback::FeedbackFormat::Common ? "common" : "legacy");
   printf("  設定入力        : 0.0.0.0:%d (28B)\n", opt.config_port);
   if (opt.feedback_relay) printf("  feedback 再配信 : 224.5.20.(100+id):%d+id\n", opt.feedback_relay_port_base);
   printf("  担当スロット    :");
@@ -612,7 +622,8 @@ int main(int argc, char * argv[])
 
   uint8_t rx[kInputPacketSize + 64];
   uint8_t tx[kPacketSize];
-  uint8_t fb[kFeedbackSize + 64];
+  uint8_t fb[kFeedbackSize];
+  uint8_t crane_feedback[kFeedbackSize];
   uint8_t check_counter = 0;
   uint64_t ff_rejected_count = 0;
   bool ff_rejected_warned = false;
@@ -622,10 +633,12 @@ int main(int argc, char * argv[])
     for (int id : opt.robot_ids) {
       while (true) {
         // MSG_TRUNCで実長を得て、65バイトを超えるデータグラムを拒否する。
-        const ssize_t n = recv(robots[id].input_sock, rx, sizeof(rx), MSG_DONTWAIT | MSG_TRUNC);
+        const ssize_t n = recv(robots[id].in_sock, rx, sizeof(rx), MSG_DONTWAIT | MSG_TRUNC);
         if (n < 0) break;
-        if (n != kInputPacketSize || rx[0] != rx[1 + CHECK_COUNTER]) continue;
-        degrader.push(id, rx, clock.nowMs());
+        if (n != kInputPacketSize) continue;
+        // 先頭バイトは本体の CHECK_COUNTER と一致しなければならない。
+        if (rx[0] != rx[1 + CHECK_COUNTER]) continue;
+        degrader.push(static_cast<uint8_t>(id), rx, clock.nowMs());
       }
     }
   };
@@ -633,8 +646,9 @@ int main(int argc, char * argv[])
   // --- 劣化キューから期限到来分を取り出してロボット状態へ反映 ---
   auto applyDeliveredCommands = [&]() {
     uint8_t pkt[kInputPacketSize];
-    int robot_id = -1;
+    uint8_t robot_id = 0;
     while (degrader.pop(clock.nowMs(), &robot_id, pkt)) {
+      if (robot_id >= kRobotSlots || !robots[robot_id].handled) continue;
       const uint8_t * cmd = pkt + 1;
       if (commandSlotIsEmpty(cmd)) continue;
       memcpy(robots[robot_id].command, cmd, kCmdSize);
@@ -647,14 +661,16 @@ int main(int argc, char * argv[])
   auto drainFeedback = [&]() {
     for (int id : opt.robot_ids) {
       while (true) {
-        const ssize_t n = recv(robots[id].feedback_sock, fb, sizeof(fb), MSG_DONTWAIT);
+        const ssize_t n = recv(robots[id].feedback_sock, fb, sizeof(fb), MSG_DONTWAIT | MSG_TRUNC);
         if (n < 0) break;
-        if (!decodeFeedbackPosition(fb, static_cast<size_t>(n), robots[id].feedback_pos)) continue;
+        if (!orion::sim_feedback::adaptSimulatorFeedback(
+              fb, static_cast<size_t>(n), opt.simulator_feedback_format, crane_feedback,
+              robots[id].feedback_pos)) continue;
         robots[id].has_feedback = true;
         robots[id].feedback_time_ms = clock.nowMs();
 
         if (relay_sock >= 0) {
-          sendto(relay_sock, fb, kFeedbackSize, 0, reinterpret_cast<struct sockaddr *>(&robots[id].relay_dst), sizeof(robots[id].relay_dst));
+          sendto(relay_sock, crane_feedback, kFeedbackSize, 0, reinterpret_cast<struct sockaddr *>(&robots[id].relay_dst), sizeof(robots[id].relay_dst));
         }
       }
     }
@@ -782,7 +798,7 @@ int main(int argc, char * argv[])
   close(out_sock);
   if (relay_sock >= 0) close(relay_sock);
   for (int id : opt.robot_ids) {
-    close(robots[id].input_sock);
+    close(robots[id].in_sock);
     close(robots[id].feedback_sock);
   }
   return 0;
