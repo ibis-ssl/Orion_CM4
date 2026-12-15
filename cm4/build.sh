@@ -65,6 +65,8 @@ build_binaries() {
   # オブジェクトも 1 つにする (3 回コンパイルしても同じ物ができるだけ)。
   local control_obj="${BIN_DIR}/position_controller.o"
   g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" -c "${CONTROL_DIR}/position_controller.cpp" -o "${control_obj}"
+  local path_obj="${BIN_DIR}/path_follower.o"
+  g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" -c "${CONTROL_DIR}/path_follower.cpp" -o "${path_obj}"
 
   # 以下は互いに独立なので並列に投げる。CM4 (4 コア) でもホストでも効く。
   local pids=()
@@ -72,7 +74,7 @@ build_binaries() {
   if [[ "$TARGETS" != bridge ]]; then
     # シミュレータ用の CM4 相当プロセス。
     # boost に依存しないのでホスト PC (x86_64) でもそのままビルドできる。
-    g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" "${BRIDGE_DIR}/cm4_sim.cpp" "${control_obj}" -o "${BIN_DIR}/cm4_sim.out" &
+    g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" "${BRIDGE_DIR}/cm4_sim.cpp" "${control_obj}" "${path_obj}" -o "${BIN_DIR}/cm4_sim.out" &
     pids+=($!)
   fi
   if [[ "$TARGETS" != sim ]]; then
@@ -93,7 +95,7 @@ build_binaries() {
     pids+=($!)
 
     # 位置制御ライブラリの単体テスト。
-    g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" "${CONTROL_DIR}/test_position_controller.cpp" "${control_obj}" -o "${BIN_DIR}/test_position_controller.out" &
+    g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" "${CONTROL_DIR}/test_position_controller.cpp" "${control_obj}" "${path_obj}" -o "${BIN_DIR}/test_position_controller.out" &
     pids+=($!)
   fi
 

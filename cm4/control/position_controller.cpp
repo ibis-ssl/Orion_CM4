@@ -158,14 +158,44 @@ PositionControllerOutput computePositionControl(
   const float d_term_x = -config.derivative_gain * state->measured_velocity[0];
   const float d_term_y = -config.derivative_gain * state->measured_velocity[1];
 
-  float vx = config.position_gain * error_x + i_term_x + d_term_x + ff_x;
-  float vy = config.position_gain * error_y + i_term_y + d_term_y + ff_y;
-
+  float vx = 0.f;
+  float vy = 0.f;
   const float max_velocity = std::max(0.f, input.linear_velocity_limit);
-  const float braking_limit = std::sqrt(ff_norm * ff_norm + 2.f * std::max(0.f, config.deceleration) * error_norm);
-  const float speed_limit = std::min(max_velocity, braking_limit);
-  const bool saturated = std::hypot(vx, vy) > speed_limit;
-  clampNorm(vx, vy, speed_limit);
+  float speed_limit = max_velocity;
+  bool saturated = false;
+
+  if (config.use_braking_curve_control) {
+    const float comp_x = input.current_pos[0] + state->measured_velocity[0] * config.braking_latency_comp_s;
+    const float comp_y = input.current_pos[1] + state->measured_velocity[1] * config.braking_latency_comp_s;
+    const float comp_err_x = input.target_global_pos[0] - comp_x;
+    const float comp_err_y = input.target_global_pos[1] - comp_y;
+    const float comp_err_norm = std::hypot(comp_err_x, comp_err_y);
+    const float braking_limit =
+      std::sqrt(ff_norm * ff_norm + 2.f * std::max(0.f, config.deceleration) * comp_err_norm);
+    speed_limit = std::min(max_velocity, braking_limit);
+
+    if (ff_norm < 1e-4f && error_norm < 0.15f) {
+      // 終点・停止点近傍のみ P(ID) 制御で位置決めする
+      vx = config.position_gain * error_x + i_term_x + d_term_x;
+      vy = config.position_gain * error_y + i_term_y + d_term_y;
+      saturated = std::hypot(vx, vy) > speed_limit;
+      clampNorm(vx, vy, speed_limit);
+    } else if (error_norm > 1e-4f) {
+      vx = (error_x / error_norm) * speed_limit;
+      vy = (error_y / error_norm) * speed_limit;
+    } else if (ff_norm > 1e-4f) {
+      vx = (ff_x / ff_norm) * speed_limit;
+      vy = (ff_y / ff_norm) * speed_limit;
+    }
+  } else {
+    vx = config.position_gain * error_x + i_term_x + d_term_x + ff_x;
+    vy = config.position_gain * error_y + i_term_y + d_term_y + ff_y;
+
+    const float braking_limit = std::sqrt(ff_norm * ff_norm + 2.f * std::max(0.f, config.deceleration) * error_norm);
+    speed_limit = std::min(max_velocity, braking_limit);
+    saturated = std::hypot(vx, vy) > speed_limit;
+    clampNorm(vx, vy, speed_limit);
+  }
 
   // 積分更新 (飽和時はワインドアップ防止のため積分停止)
   if (config.integral_gain <= kGainEpsilon) {

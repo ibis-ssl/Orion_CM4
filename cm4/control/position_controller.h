@@ -39,6 +39,10 @@ struct PositionControllerConfig
   float lateral_acceleration = 1.3f;  // [m/s^2] (0.1..10.0)
   float path_deceleration = 1.2f;     // [m/s^2] (0.1..20.0)
   float lookahead_distance = 0.3f;    // [m]     (0.05..1.0)
+  // 経路追従と制御則モード（A/B比較用。既定は従来どおり false）
+  bool enable_path_follower = false;
+  bool use_braking_curve_control = false;
+  float braking_latency_comp_s = 0.0f;
   // crane からのパケットが途絶してから速度指令をゼロにするまで [ms]。
   //
   // 新構成では check_counter を CM4 が採番するため、G474 の connected_ai は

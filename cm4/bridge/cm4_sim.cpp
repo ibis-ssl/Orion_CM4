@@ -39,6 +39,7 @@
 #include <string>
 #include <vector>
 
+#include "../control/path_follower.h"
 #include "../control/position_controller.h"
 #include "cm4_sim_feedback_adapter.h"
 #include "config_packet.h"
@@ -134,6 +135,9 @@ void printUsage(const char * argv0)
     "  --vision-echo feedback|crane\n"
     "                            出力パケットの VISION_GLOBAL_X/Y に何を入れるか\n"
     "  --kp / --decel / --tolerance / --command-timeout-ms / --feedback-timeout-ms\n"
+    "  --enable-path-follower    経路パケット (byte 38..60) による経路追従を有効にする\n"
+    "  --control-mode a|b        a: kp*e+ff (既定), b: 制動曲線ベース+遅延補正\n"
+    "  --braking-latency-s 0.0   モード b の遅延外挿補償時間 [s]\n"
     "  -h, --help\n",
     argv0, orion::kDefaultConfigPort);
 }
@@ -257,6 +261,22 @@ bool parseOptions(int argc, char * argv[], Options * o)
     } else if (a == "--feedback-timeout-ms") {
       if (!next(&v)) return false;
       o->control.feedback_timeout_ms = atoi(v);
+    } else if (a == "--enable-path-follower") {
+      o->control.enable_path_follower = true;
+    } else if (a == "--control-mode") {
+      if (!next(&v)) return false;
+      const std::string m = v;
+      if (m == "a") {
+        o->control.use_braking_curve_control = false;
+      } else if (m == "b") {
+        o->control.use_braking_curve_control = true;
+      } else {
+        fprintf(stderr, "--control-mode は a か b です\n");
+        return false;
+      }
+    } else if (a == "--braking-latency-s") {
+      if (!next(&v)) return false;
+      o->control.braking_latency_comp_s = static_cast<float>(atof(v));
     } else {
       fprintf(stderr, "不明なオプション: %s\n", a.c_str());
       printUsage(argv[0]);
@@ -407,6 +427,7 @@ struct RobotState
   // 共有制御器の翻訳単位に static で置いてはならない (最大 11 台を 1 プロセスで
   // 回すので、置いた瞬間に全機の積分が 1 つの器に混ざる)。
   orion::PositionControllerState control_state;
+  orion::PathFollowerState path_state;
 
   // 最後に表示した停止理由。共有制御器が reason を返すのは、実機と sim の
   // どちらでも「なぜ止まっているか」を言えるようにするため。実機側
@@ -438,6 +459,9 @@ struct RobotState
   uint8_t last_diag_reason = 0;
   bool last_stop_emergency_out = false;
   bool last_ff_rejected = false;
+  bool last_path_active = false;
+  bool last_path_rejected = false;
+  bool last_corner_limited = false;
   float last_output_r = 0.f;
   float last_output_theta = 0.f;
   float last_target_x = 0.f;
@@ -810,6 +834,26 @@ int main(int argc, char * argv[])
       in.feedback_time_ms = st.feedback_time_ms;
       in.now_ms = now_ms;
 
+      orion::PathFollowerOutput pf_out;
+      if (opt.control.enable_path_follower && st.has_command && st.has_feedback) {
+        orion::PathCommand path_cmd;
+        decodePathCommand(st.command, &path_cmd);
+        pf_out = orion::evaluatePathFollower(
+          path_cmd, st.feedback_pos, in.linear_velocity_limit, opt.control, now_ms, true,
+          st.last_diag_reason == static_cast<uint8_t>(orion::PositionControllerReason::AtTarget),
+          st.control_state.measured_velocity, &st.path_state);
+        if (pf_out.active) {
+          in.target_global_pos[0] = pf_out.target_pos[0];
+          in.target_global_pos[1] = pf_out.target_pos[1];
+          in.terminal_velocity_xy[0] = pf_out.terminal_velocity_xy[0];
+          in.terminal_velocity_xy[1] = pf_out.terminal_velocity_xy[1];
+          in.terminal_velocity = pf_out.terminal_velocity;
+          in.linear_velocity_limit = pf_out.linear_velocity_limit;
+        }
+      } else if (!opt.control.enable_path_follower) {
+        orion::resetPathFollowerState(&st.path_state);
+      }
+
       const orion::PositionControllerOutput out = computePositionControl(in, opt.control, &st.control_state);
 
       // 共有制御器が reason を返すのは両バイナリがログに出すため。実機側と同じく
@@ -841,15 +885,17 @@ int main(int argc, char * argv[])
       st.last_diag_reason = static_cast<uint8_t>(out.reason);
       st.last_stop_emergency_out = (out_slot[1 + FLAGS] & (1u << STOP_EMERGENCY)) != 0;
       st.last_ff_rejected = out.feedforward_rejected;
+      st.last_path_active = pf_out.active;
+      st.last_path_rejected = opt.control.enable_path_follower ? pf_out.rejected : ((st.command[FLAGS] & (1u << kFlagPathValidBit)) != 0);
+      st.last_corner_limited = pf_out.corner_limited;
       st.tx_check_counter = out_slot[1 + CHECK_COUNTER];
       st.last_output_r = out.polar_velocity_r;
       st.last_output_theta = out.polar_velocity_theta;
-      st.last_target_x = cmd.target_global_pos[0];
-      st.last_target_y = cmd.target_global_pos[1];
+      st.last_target_x = in.target_global_pos[0];
+      st.last_target_y = in.target_global_pos[1];
       st.last_target_speed = out.feedforward_rejected
                                ? 0.f
-                               : hypotf(cmd.mode_args.position_target.terminal_velocity_x,
-                                        cmd.mode_args.position_target.terminal_velocity_y);
+                               : hypotf(in.terminal_velocity_xy[0], in.terminal_velocity_xy[1]);
       st.last_path_remaining = st.has_feedback
                                  ? hypotf(st.last_target_x - st.feedback_pos[0], st.last_target_y - st.feedback_pos[1])
                                  : 0.f;
@@ -869,9 +915,9 @@ int main(int argc, char * argv[])
       snap.reason = st.last_diag_reason;
       uint8_t flags = 0;
       if (st.last_stop_emergency_out) flags |= (1u << orion::kDiagFlagStopEmergencyOut);
-      if (st.last_pos_ctrl_active && (st.command[FLAGS] & (1u << kFlagPathValidBit)) != 0) {
-        flags |= (1u << orion::kDiagFlagPathRejected);
-      }
+      if (st.last_path_active) flags |= (1u << orion::kDiagFlagPathActive);
+      if (st.last_path_rejected) flags |= (1u << orion::kDiagFlagPathRejected);
+      if (st.last_corner_limited) flags |= (1u << orion::kDiagFlagCornerLimited);
       if (st.last_ff_rejected) flags |= (1u << orion::kDiagFlagFeedforwardRejected);
       if (!st.last_pos_ctrl_active) flags |= (1u << orion::kDiagFlagPassthrough);
       if (orion::isBuildDirty()) flags |= (1u << orion::kDiagFlagBuildDirty);
