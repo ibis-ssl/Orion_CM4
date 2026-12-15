@@ -25,6 +25,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "path_follower.h"
 #include "position_controller.h"
 #include "robot_packet.h"
 
@@ -159,6 +160,29 @@ inline void sanitizeOutgoingCommand(uint8_t * tx_cmd, uint8_t rx_control_mode, u
   if ((rx_flags & (1u << kFlagSequenceValidBit)) != 0) {
     tx_cmd[kTxSequenceOffset] = 0;
     tx_cmd[kTxSequenceOffset + 1] = 0;
+  }
+}
+
+// 64B 指令バッファから経路追従用の byte 38..60 を復号する。
+inline void decodePathCommand(const uint8_t * raw_cmd, orion::PathCommand * out)
+{
+  *out = orion::PathCommand();
+  if ((raw_cmd[FLAGS] & (1u << kFlagPathValidBit)) == 0) {
+    return;
+  }
+  out->valid = true;
+  out->vertex_count = raw_cmd[kPathHeaderOffset] & 0x07u;
+  out->generation = (raw_cmd[kPathHeaderOffset] >> 3) & 0x1Fu;
+  out->end_speed = convertTwoByteToFloat(raw_cmd[kPathHeaderOffset + 1], raw_cmd[kPathHeaderOffset + 2], 32.767f);
+  for (uint8_t i = 0; i < 4; ++i) {
+    const int base = kPathHeaderOffset + 3 + static_cast<int>(i) * 5;
+    out->vertices[i][0] = convertTwoByteToFloat(raw_cmd[base], raw_cmd[base + 1], 32.767f);
+    out->vertices[i][1] = convertTwoByteToFloat(raw_cmd[base + 2], raw_cmd[base + 3], 32.767f);
+    out->vertex_tol[i] = static_cast<float>(raw_cmd[base + 4]) * 0.005f;
+    out->vertex_raw[i][0] = raw_cmd[base];
+    out->vertex_raw[i][1] = raw_cmd[base + 1];
+    out->vertex_raw[i][2] = raw_cmd[base + 2];
+    out->vertex_raw[i][3] = raw_cmd[base + 3];
   }
 }
 
