@@ -39,7 +39,9 @@ from packet_codec import (  # noqa: E402
     CHECK_COUNTER, CMD_SIZE, CONTROL_MODE, CONTROL_MODE_ARGS, DRIBBLE_POWER, FEEDBACK_POS_X_OFFSET,
     FEEDBACK_POS_Y_OFFSET, FEEDBACK_SIZE, FEEDBACK_SYNC, FLAGS, KICK_POWER,
     LINEAR_VELOCITY_LIMIT_HIGH, INPUT_PACKET_SIZE, STOP_EMERGENCY_BIT, TARGET_GLOBAL_POS_X_HIGH,
-    TERMINAL_VELOCITY_HIGH, build_config_packet, build_packet, feedback_crc8, encode_two_byte as enc)
+    TERMINAL_VELOCITY_HIGH, PATH_VALID_BIT, SEQUENCE_VALID_BIT, DIAG_PACKET_SIZE,
+    DIAG_FLAG_PATH_REJECTED, build_config_packet, build_config_packet_v3, build_packet,
+    decode_diag_packet, feedback_crc8, encode_two_byte as enc)
 from packet_codec import MODE_POLAR_VELOCITY as POLAR_VELOCITY_TARGET_MODE  # noqa: E402
 from packet_codec import MODE_POSITION_TARGET as POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE  # noqa: E402
 
@@ -107,6 +109,7 @@ class Bridge(object):
         self.cam_port = port_base + 1
         self.feedback_port = port_base + 2
         self.config_port = port_base + 3
+        self.diag_port = port_base + 4
         self.robot_id = robot_id
         self.master, self.slave = pty.openpty()
         args = [BIN] + (["--debug"] if debug else [])
@@ -117,7 +120,9 @@ class Bridge(object):
                 "--feedback-port", str(self.feedback_port),
                 # 既定の 12350 のままだと、テストを並べたときに 2 プロセス目の
                 # bind が失敗する (設定ポートには意図的に SO_REUSEADDR を付けていない)。
-                "--config-port", str(self.config_port)]
+                "--config-port", str(self.config_port),
+                "--diag-port", str(self.diag_port),
+                "--multicast-if", "127.0.0.1"]
         if extra_args:
             args += extra_args
         self.log_path = "/tmp/test_ai_cmd_v2_%d.log" % port_base
@@ -550,6 +555,72 @@ class ForwardAiCmdV2Test(unittest.TestCase):
         finally:
             os.close(master)
             os.close(slave)
+
+    def test_flags_bit6_bit7_sanitized_before_uart(self):
+        """Main へ送る UART フレームで FLAGS bit 6・7 と対応領域がクリアされること。"""
+        bridge = self.start(12500)
+        cmd = bytearray(build_command(5, POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE, target=(1.0, 0.0)))
+        cmd[FLAGS] |= (1 << PATH_VALID_BIT) | (1 << SEQUENCE_VALID_BIT)
+        cmd[38] = 0x22
+        cmd[60] = 0x88
+        struct.pack_into(">H", cmd, 61, 123)
+        bridge.send_command(bytes(cmd))
+        bridge.send_feedback(0.0, 0.0)
+        time.sleep(0.05)
+
+        frames = bridge.frames()
+        self.assertTrue(frames)
+        frame = frames[-1]
+        self.assertEqual(frame[FLAGS] & ((1 << PATH_VALID_BIT) | (1 << SEQUENCE_VALID_BIT)), 0)
+        self.assertEqual(bytes(frame[38:63]), bytes(25))
+
+    def test_diag_packet_and_config_v3(self):
+        """実機ブリッジが v3 設定と送信連番を反映した診断パケットを送出すること。"""
+        bridge = self.start(12510, robot_id=2)
+        group = "224.5.20.102"
+        mc = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        mc.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        mc.bind((group, bridge.diag_port))
+        mc.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                      socket.inet_aton(group) + socket.inet_aton("127.0.0.1"))
+        try:
+            bridge.tx.sendto(
+                build_config_packet_v3(3.0, 3.5, 0.02, robot_id=2,
+                                       lateral_acceleration=2.1, path_deceleration=2.8, lookahead_distance=0.4),
+                ("127.0.0.1", bridge.config_port))
+
+            for seq in (20, 24):
+                cmd = bytearray(build_command(seq, POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE, target=(2.0, 0.0)))
+                cmd[FLAGS] |= (1 << PATH_VALID_BIT) | (1 << SEQUENCE_VALID_BIT)
+                cmd[38] = 0x15
+                struct.pack_into(">H", cmd, 61, seq)
+                bridge.send_command(bytes(cmd))
+                bridge.send_feedback(0.0, 0.0)
+                time.sleep(0.03)
+
+            time.sleep(0.08)
+            latest = None
+            while True:
+                mc.settimeout(0.05)
+                try:
+                    data = mc.recv(256)
+                    if len(data) == DIAG_PACKET_SIZE:
+                        latest = decode_diag_packet(data)
+                except socket.timeout:
+                    break
+
+            self.assertIsNotNone(latest, "ai_cmd_v2 の診断パケットを受信できない")
+            self.assertEqual(latest["version"], 1)
+            self.assertEqual(latest["command_lost_count"], 3)
+            self.assertEqual(latest["config_accept_count"], 1)
+            self.assertEqual(latest["path_header"], 0x15)
+            self.assertEqual(latest["command_sequence"], 24)
+            self.assertTrue(latest["flags"] & (1 << DIAG_FLAG_PATH_REJECTED))
+            self.assertAlmostEqual(latest["lateral_acceleration"], 2.1, delta=1e-5)
+            self.assertAlmostEqual(latest["path_deceleration"], 2.8, delta=1e-5)
+            self.assertAlmostEqual(latest["lookahead_distance"], 0.4, delta=1e-5)
+        finally:
+            mc.close()
 
 
 if __name__ == "__main__":
