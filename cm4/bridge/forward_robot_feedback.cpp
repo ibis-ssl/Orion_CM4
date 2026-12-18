@@ -159,7 +159,7 @@ int main(int argc, char * argv[])
         sendto(sock, frame, PACKET_SIZE, 0, (struct sockaddr *)&addr, sizeof(addr));
         sendto(sock, frame, PACKET_SIZE, 0, (struct sockaddr *)&loopback_addr, sizeof(loopback_addr));
       }, [&](const uint8_t * frame) {
-        sendto(sock, frame, DRIVE_STATUS_SIZE, 0, (struct sockaddr *)&status_addr, sizeof(status_addr));
+        sendto(sock, frame, frame[1] == 0xed ? CONTROL_DIAG_SIZE : DRIVE_STATUS_SIZE, 0, (struct sockaddr *)&status_addr, sizeof(status_addr));
       });
     }
   }

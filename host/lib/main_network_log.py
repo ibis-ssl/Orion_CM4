@@ -6,6 +6,7 @@ from datetime import datetime
 import math
 from pathlib import Path
 from queue import Empty, Full, Queue
+import struct
 import threading
 import time
 
@@ -16,10 +17,21 @@ from host.lib.feedback.packet import UDP_4WS_SYNC1
 PAD = "left_x left_y right_x right_y r1 l1 cross triangle options up down left right".split()
 COMMAND = "tx_s counter mode flags target_heading_deg speed_m_s direction_rad agility yaw_priority strategy".split()
 TX = COMMAND + "gui_mode focused pad_connected".split() + PAD + ["l2", "r2", "packet_hex"]
+DIAG = (["ff_gate", "accel_ratio"]
+        + [f"{key}_{i}" for key in ("steer_target_deg", "ff_ma", "pid_applied_ma") for i in range(4)]
+        + ["cal_age_ms_0", "cal_age_ms_1", "steer_age_ms_0", "steer_age_ms_1"]
+        + [f"target_rpm_{i}" for i in range(4)])
 RX = ("rx_s machine_type cycle echo drive_code fault battery_v imu_yaw_deg yaw_rate_est_deg_s".split()
       + [f"{key}_{i}" for key in ("rpm", "steer_deg", "steer_temp_c") for i in range(4)]
       + "relative_deg ref_vx ref_vy abs_cmd_a0 abs_cmd_a1 abs_cmd_a2 abs_cmd_a3".split()
-      + COMMAND)
+      + COMMAND + DIAG)
+
+
+def diagnostic_fields(data):
+    angles = struct.unpack_from("<4h", data, 8)
+    return ([data[6]/255, data[7]/255]
+            + [math.degrees(a/1000) if a != -32768 else None for a in angles]
+            + list(struct.unpack_from("<8h4H4h", data, 16)))
 
 
 def command_fields(now, packet):
@@ -83,12 +95,17 @@ class SessionLog:
         last_flush = time.monotonic()
         pending = deque()
         sent = {}
+        diagnostics = {}
         previous = None
 
         # 別ポートの駆動状態が先着・遅着するため照合期限まで受信順に保持する。
         def drain(now):
             while pending and now - pending[0][0] >= .1:
-                feedback.writerow(pending.popleft()[1])
+                stamp, row = pending.popleft()
+                sample, values = diagnostics.pop((row[2], row[3]), (-math.inf, None))
+                feedback.writerow(row + (values if abs(stamp-sample) < .1 else [None]*len(DIAG)))
+            while diagnostics and now-next(iter(diagnostics.values()))[0] >= .25:
+                diagnostics.pop(next(iter(diagnostics)))
 
         while not self.closed.is_set() or not self.events.empty():
             try:
@@ -101,6 +118,10 @@ class SessionLog:
                 drain(math.inf)
                 previous = None
                 sent.clear()
+                diagnostics.clear()
+            elif kind == "diag":
+                data, = args
+                diagnostics[data[4], data[5]] = now, diagnostic_fields(data)
             elif kind == "tx":
                 packet, context = args
                 fields = command_fields(elapsed, packet)

@@ -91,10 +91,21 @@ class NetworkGuiTest(unittest.TestCase):
             struct.pack_into("<ff", data, 64, 1.25, -0.5)
             data[56] = 12
             data[2] = calc_feedback_crc8(data)
+            diag = bytearray(48)
+            diag[:8] = bytes([171,237,0,1,0,1,255,102])
+            struct.pack_into("<4h8h4H4h", diag, 8, 1571,-32768,0,0, -1200,0,0,0, 200,0,0,0,
+                             1,3000,1,2, -500,0,0,0)
+            diag[2] = crc8_atm(diag[3:])
+            self.link.receive_drive(diag, self.robot, log.start+.009)
             self.link.receive(data, self.robot, log.start+.01)
+            diag[7] = 0
+            self.link.receive_drive(diag, self.robot, log.start+.011)
             log.close()
             with (log.path / "feedback.csv").open(encoding="utf-8-sig", newline="") as f:
                 row, = csv.DictReader(f)
+            self.assertEqual([row[k] for k in ("accel_ratio", "steer_target_deg_1", "ff_ma_0",
+                                               "pid_applied_ma_0", "cal_age_ms_1", "target_rpm_0")],
+                             ["0.4", "", "-1200", "200", "3000", "-500"])
             self.assertEqual([row[k] for k in ("strategy", "agility", "yaw_priority", "relative_deg",
                                               "ref_vx", "ref_vy", "abs_cmd_a0")],
                              ["1", "0.4", "0.6", "-15.0", "1.25", "-0.5", "1.2"])

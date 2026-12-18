@@ -112,6 +112,11 @@ class Link:
             self.pair(packet.tx_cycle_count, packet.check_counter, now, None)
 
     def receive_drive(self, data, source, now):
+        if len(data) == 48:
+            if (self.recorder and source == self.target[0] and data[:2] == bytes([171, 237])
+                    and data[3] == 1 and data[2] == crc8_atm(data[3:])):
+                self.recorder.record("diag", now, bytes(data))
+            return
         if (source != self.target[0] or len(data) != 8 or data[:2] != b"\xab\xec"
                 or data[3:5] != b"\x01\xeb" or data[2] != crc8_atm(data[3:])
                 or data[6] not in DRIVE_STATES):

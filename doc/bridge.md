@@ -56,7 +56,7 @@ feedbackは`127.0.0.1`にbindして受け、`robot_feedback_packet.h`の共有�
 
 Orionと4WSのUART受信は[共通ヘッダ](../specs/common/feedback_packet.md#ヘッダ)で機種を識別し、同期値を含む128バイトをそのまま両宛先へ送る。4WSのSPI受信は未実装である。
 
-Atlasでは `FeedbackStream` が直後の[駆動状態通知](../specs/common/drive_status.md)を照合し、外部multicastだけに転送する。状態が欠落・破損していても共通帰還を転送する。loopbackには共通帰還だけを送る。
+Atlasでは `FeedbackStream` が直後の[駆動状態通知と制御診断](../specs/common/drive_status.md)を順に照合し、外部multicastだけに転送する。状態が欠落・破損していても共通帰還を転送する。loopbackには共通帰還だけを送る。
 
 ## 非走行での確認
 

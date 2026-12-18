@@ -3,6 +3,7 @@
 
 #include "robot_feedback_packet.h"
 
+constexpr size_t CONTROL_DIAG_SIZE = 48;
 constexpr size_t DRIVE_STATUS_SIZE = 8;
 constexpr uint8_t DRIVE_STATUS_SYNC = 0xec;
 
@@ -19,11 +20,21 @@ public:
         if (isFeedbackSync1(data_[1])) {
           if (used_ < FEEDBACK_PACKET_SIZE) return;
           if (isFeedbackPacketValid(data_, FEEDBACK_PACKET_SIZE)) {
+            diag_ = false;
             paired_ = data_[1] == FEEDBACK_SYNC1_4WS;
             cycle_ = data_[4];
             echo_ = data_[3];
             feedback(data_);
             used_ = 0;
+            return;
+          }
+        } else if (diag_ && data_[1] == 0xed) {
+          if (used_ < CONTROL_DIAG_SIZE) return;
+          if (data_[2] == feedbackCrc8(data_+3, CONTROL_DIAG_SIZE-3) &&
+              data_[3] == 1 && data_[4] == cycle_ && data_[5] == echo_) {
+            status(data_);
+            used_ = 0;
+            diag_ = false;
             return;
           }
         } else if (paired_ && data_[1] == DRIVE_STATUS_SYNC) {
@@ -33,12 +44,13 @@ public:
               (data_[6] <= 7 || data_[6] == 0x80) && data_[7] == echo_) {
             status(data_);
             used_ = 0;
+            diag_ = true;
             paired_ = false;
             return;
           }
         }
       }
-      paired_ = false;
+      paired_ = diag_ = false;
       --used_;
       memmove(data_, data_ + 1, used_);
     }
@@ -47,6 +59,6 @@ public:
 private:
   uint8_t data_[FEEDBACK_PACKET_SIZE]{};
   size_t used_ = 0;
-  bool paired_ = false;
+  bool paired_ = false, diag_ = false;
   uint8_t cycle_ = 0, echo_ = 0;
 };
