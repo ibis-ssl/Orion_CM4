@@ -50,7 +50,7 @@ DRIVE_STATES = {
 
 
 class Link:
-    def __init__(self, machine, port, interface):
+    def __init__(self, machine, port, interface, recorder=None):
         if not 0 <= machine <= 10 or not 1 <= port <= 65535:
             raise ValueError("機体IDまたはUDPポートが範囲外です")
         self.target = (f"192.168.20.{100 + machine}", port)
@@ -78,6 +78,10 @@ class Link:
         self.requests = SimpleQueue()
         self.events = SimpleQueue()
         self.closed = threading.Event()
+        self.recorder = recorder
+        self.context = None
+        if recorder:
+            recorder.record("connect", time.monotonic())
 
     def receive(self, data, source, now):
         if source != self.target[0] or len(data) != PACKET_SIZE:
@@ -99,6 +103,8 @@ class Link:
                 self.rtt = (now - stamp) * 1000
                 self.last_ack = now
         self.latest = packet
+        if self.recorder:
+            self.recorder.record("rx", now, packet)
         if packet.sync1 != UDP_4WS_SYNC1:
             self.drive = None
             self.pairs.clear()
@@ -122,6 +128,8 @@ class Link:
             return
         del self.pairs[slot]
         data, stamp = (message, now) if message else (previous[3], previous[2])
+        if self.recorder:
+            self.recorder.record("drive", now, cycle, echo, data[6])
         if self.drive and now - self.drive[1] < .1:
             delta = (data[5] - self.drive[0][5]) & 255
             if not 0 < delta < 128:
@@ -159,6 +167,7 @@ class Link:
             data = neutral_command()
         if self.command is None:
             self.next_send = now
+        self.context = message.get("context")
         self.command = data
         self.period = 1 / rate
         self.updated = now
@@ -169,6 +178,8 @@ class Link:
         packet = build_packet(command)
         self.tx.sendto(packet, self.target)
         self.last_packet = packet
+        if self.recorder:
+            self.recorder.record("tx", now, packet, self.context)
         self.sent += 1
         self.pending[self.counter] = now
 
@@ -176,6 +187,7 @@ class Link:
         if self.command is None:
             return
         self.command = None
+        self.context = None
         self.send(neutral_command(), time.monotonic())
 
     def status(self, now):
@@ -186,8 +198,8 @@ class Link:
                     rtt=self.rtt if now - self.last_ack < 1 else None,
                     tx=self.sent, packet=self.last_packet, streaming=self.command is not None)
 
-    def request(self, action, body=b"", rate=50):
-        self.requests.put((time.monotonic(), dict(action=action, body=body, rate=rate)))
+    def request(self, action, body=b"", rate=50, context=None):
+        self.requests.put((time.monotonic(), dict(action=action, body=body, rate=rate, context=context)))
 
     def run(self):
         # GUIの描画が止まっても更新期限を判定できるよう、通信は専用スレッドで行う。

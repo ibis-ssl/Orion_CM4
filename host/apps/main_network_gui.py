@@ -23,6 +23,7 @@ from host.apps.robot_feedback_viewer import PlotWidget
 from host.lib.feedback.receiver import multicast_endpoint
 from host.lib.main_dualsense import DualSense, Intent, PadControl
 from host.lib.main_network import Link, neutral_command
+from host.lib.main_network_log import SessionLog
 
 
 def row(*widgets):
@@ -98,7 +99,7 @@ class Pad(QWidget):
 
 
 class Console(QWidget):
-    def __init__(self, machine=0, interface="auto", port=12345):
+    def __init__(self, machine=0, interface="auto", port=12345, log_dir=None):
         super().__init__()
         self.setWindowTitle("4WS Main ・ ネットワークデバッグ")
         self.link = self.worker = None
@@ -168,7 +169,10 @@ class Console(QWidget):
         self.pause.toggled.connect(self.show_log)
         clear = QPushButton("クリア")
         clear.clicked.connect(self.clear_log)
-        layout.addLayout(row("送受信ログ", self.summary, None, self.pause, clear), 4, 0, 1, 2)
+        self.csv_status = QLabel("CSV 準備中")
+        self.csv_status.setTextFormat(Qt.PlainText)
+        self.csv_status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        layout.addLayout(row("送受信ログ", self.summary, None, self.csv_status, self.pause, clear), 4, 0, 1, 2)
         self.log = QPlainTextEdit()
         self.log.document().setMaximumBlockCount(150)
         self.log.setReadOnly(True)
@@ -187,6 +191,8 @@ class Console(QWidget):
             self.device = DualSense()
         except (ImportError, RuntimeError, OSError) as exc:
             self.write(f"DualSense 初期化失敗  {exc}")
+        self.recorder = SessionLog(machine, log_dir)
+        self.csv_state = None
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.PreciseTimer)
         self.timer.timeout.connect(self.poll)
@@ -410,7 +416,7 @@ class Console(QWidget):
     def connect_link(self):
         self.retry_at = time.monotonic() + 2
         try:
-            self.link = Link(self.machine, self.port, self.interface)
+            self.link = Link(self.machine, self.port, self.interface, self.recorder)
         except (ValueError, OSError) as exc:
             self.write(f"自動接続待ち  {exc}")
             return
@@ -531,6 +537,21 @@ class Console(QWidget):
 
     def poll(self):
         now = time.monotonic()
+        log = self.recorder
+        state = (log.ready, log.error, log.dropped)
+        if self.csv_state != state:
+            self.csv_state = state
+            self.csv_status.setToolTip(log.error or str(log.path))
+            if log.error or log.dropped:
+                self.csv_status.setStyleSheet("color:#b42318")
+            if log.error:
+                self.csv_status.setText("CSV 保存失敗")
+                self.write(f"CSV 保存失敗  {log.error}")
+            elif log.ready:
+                warning = f"  欠落 {log.dropped}件" if log.dropped else ""
+                self.csv_status.setText(f"CSV 保存中  {log.path.name}{warning}")
+                if not log.dropped:
+                    self.write(f"CSV  {log.path}")
         if self.link and not self.fresh and now >= self.retry_at and self.interface == "auto":
             # 起動後にWi-Fiが接続された場合も、新しい経路でマルチキャストへ参加する。
             from host.lib.feedback.receiver import resolve_feedback_interface_ip
@@ -556,7 +577,8 @@ class Console(QWidget):
                     self.link.request("start", neutral_command(), 50)
         self.poll_pad(now)
         if self.link:
-            self.link.request("update", self.command(), 50)
+            self.link.request("update", self.command(), 50,
+                              context=(self.mode, self.isActiveWindow(), self.sample))
         else:
             self.show_hex(build_packet(neutral_command()))
 
@@ -568,6 +590,7 @@ class Console(QWidget):
     def closeEvent(self, event):
         self.timer.stop()
         self.disconnect_link()
+        self.recorder.close()
         if self.device:
             self.device.close()
         super().closeEvent(event)
@@ -578,11 +601,12 @@ def main():
     parser.add_argument("--machine-no", type=int, choices=range(11), default=0)
     parser.add_argument("--interface-ip", default="auto")
     parser.add_argument("--udp-port", type=int, default=12345)
+    parser.add_argument("--log-dir", help="CSV保存先の親フォルダー（既定 runtime/main_network_gui）")
     args = parser.parse_args()
     if not 1 <= args.udp_port <= 65535:
         parser.error("UDP ポートは1～65535で指定してください")
     app = QApplication(sys.argv[:1])
-    window = Console(args.machine_no, args.interface_ip, args.udp_port)
+    window = Console(args.machine_no, args.interface_ip, args.udp_port, args.log_dir)
     window.show()
     sys.exit(app.exec())
 

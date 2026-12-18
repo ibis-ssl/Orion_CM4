@@ -37,7 +37,7 @@ specsの実装参照リンク → 担当repoの実装・操作文書
 | `cm4/deploy/` | 構成と機体の検証・systemdの生成・サービス切替 | [初期導入](../SETUP.md) |
 | `cm4/build.sh`、`setup.sh`、`update.sh` | ビルド・初期導入・軽量更新 | [セットアップ](../SETUP.md) |
 | `host/apps/`、`host/lib/` | PC上のCLI・Qt GUIと共通処理 | [ホストツール](host_tools.md) |
-| `host/apps/main_network_gui.py` | 4WS MainへのUDP指令、feedback表示、DualSenseでのモード選択・操舵初期校正・極座標操作 | [ネットワークデバッグGUI](host_tools.md#main-network-gui) |
+| `host/apps/main_network_gui.py` | 4WS MainへのUDP指令、feedback表示、DualSenseでのモード選択・操舵初期校正・極座標操作、[CSV自動保存](host_tools.md#走行ログの自動保存) | [ネットワークデバッグGUI](host_tools.md#main-network-gui) |
 | `host/lib/fleet/` | SSHによる複数台デプロイと設定配布 | [フリート管理](fleet.md) |
 | `host/robot-manager/` | Web管理UI | [ホストツール](host_tools.md) |
 | `cm4/bridge/cm4_sim.cpp` | ホストLinux上のCM4相当プロセス | [sim運用](simulation.md) |

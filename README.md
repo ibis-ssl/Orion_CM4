@@ -47,7 +47,7 @@ uv run cam-viewer --machine-no 10
 uv run robot-feedback-viewer --machine-no 10
 ```
 
-[4WSネットワークGUI](doc/host_tools.md#main-network-gui)は起動時から50 Hzで送信します。L1でモード切替、Optionsで操舵初期校正、R1保持で極座標操作ができます。低速試験で回転数の振動を確認しているため、接地走行は避けてください。
+[4WSネットワークGUI](doc/host_tools.md#main-network-gui)は起動時から50 Hzで送信します。指令と帰還は[CSVへ自動保存](doc/host_tools.md#走行ログの自動保存)されます。L1でモード切替、Optionsで操舵初期校正、R1保持で極座標操作ができます。低速試験で回転数の振動を確認しているため、接地走行は避けてください。
 
 直接 Python module として実行する場合:
 

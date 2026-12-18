@@ -1,10 +1,16 @@
 """ネットワークGUIの送信境界、指令照合と欠損した操舵角を検証する。"""
 
+import csv
 import os
+from pathlib import Path
+import struct
+import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
-from host.lib.main_network import Link
+from host.lib.main_network import Link, neutral_command
+from host.lib.main_network_log import SessionLog
 from host.lib.main_dualsense import Sample
 from host.lib.feedback.packet import calc_feedback_crc8, crc8_atm
 
@@ -23,6 +29,93 @@ class NetworkGuiTest(unittest.TestCase):
         with patch("host.lib.main_network.open_multicast_socket"), patch("socket.socket"):
             self.link = Link(0, 12345, "127.0.0.1")
         self.robot = "192.168.20.100"
+
+    def test_csv_full_rate_and_pairing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = SessionLog(0, folder)
+            self.link.recorder = log
+            now = log.start
+            body = neutral_command()
+            body[22] = 32
+            struct.pack_into(">H", body, 24, 32867)
+            self.link.context = (3, True, Sample(left_y=-32768, r1=True))
+            self.link.send(body, now)
+            for i in range(125):
+                stamp = now + .008 * (i+1)
+                data = feedback(1)
+                data[4] = cycle = (255+i) % 256
+                struct.pack_into("<f", data, 13, 179.9 if i == 0 else -179.9)
+                struct.pack_into("<f", data, 72, -2.5)
+                data[108] = 26
+                data[2] = calc_feedback_crc8(data)
+                state = bytearray([171, 236, 0, 1, 235, cycle, 2, 1])
+                state[2] = crc8_atm(state[3:])
+                if i == 0:
+                    self.link.receive_drive(state, self.robot, stamp)
+                self.link.receive(data, self.robot, stamp)
+                if i == 1:
+                    self.link.receive_drive(state, self.robot, stamp+.001)
+            data[2] ^= 1
+            self.link.receive(data, self.robot, now+1.1)
+            log.close()
+            self.assertIsNone(log.error)
+            with (log.path / "feedback.csv").open(encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), 125)
+            self.assertEqual([r["drive_code"] for r in rows[:3]], ["2", "2", ""])
+            self.assertEqual(rows[0]["yaw_rate_est_deg_s"], "")
+            self.assertAlmostEqual(float(rows[1]["yaw_rate_est_deg_s"]), 25, places=2)
+            self.assertEqual(float(rows[1]["rpm_0"]), -150)
+            self.assertEqual(rows[0]["steer_deg_0"], "")
+            self.assertEqual(rows[0]["steer_temp_c_0"], "26")
+            self.assertAlmostEqual(float(rows[0]["speed_m_s"]), .1)
+            self.assertEqual(rows[-1]["tx_s"], "")
+            with (log.path / "commands.csv").open(encoding="utf-8-sig", newline="") as f:
+                tx, = csv.DictReader(f)
+            self.assertEqual(tx["packet_hex"], self.link.last_packet.hex())
+            self.assertEqual(tx["left_y"], "-32768")
+            self.assertEqual(tx["r1"], "1")
+            self.assertEqual(tx["tx_s"], rows[0]["tx_s"])
+
+    def test_gui_session_auto_save(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from host.apps.main_network_gui import QApplication, Console
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder, patch("host.apps.main_network_gui.DualSense"), \
+                patch("host.lib.main_network.open_multicast_socket") as multicast, patch("socket.socket") as udp:
+            multicast.return_value.recvfrom.side_effect = BlockingIOError
+            sent = threading.Event()
+            udp.return_value.sendto.side_effect = lambda *args: sent.set()
+            window = Console(interface="127.0.0.1", log_dir=folder)
+            window.timer.stop()
+            try:
+                window.pause.setChecked(True)
+                window.connect_link()
+                self.assertTrue(sent.wait(1))
+                window.clear_log()
+                window.disconnect_link()
+                sent.clear()
+                window.connect_link()
+                self.assertTrue(sent.wait(1))
+            finally:
+                window.close()
+                app.processEvents()
+            self.assertIsNone(window.recorder.error)
+            self.assertEqual(len(list(Path(folder).iterdir())), 1)
+            with (window.recorder.path / "commands.csv").open(encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), udp.return_value.sendto.call_count)
+            self.assertGreaterEqual(len(rows), 4)
+            self.assertEqual(rows[-1]["flags"], "8")
+
+    def test_csv_unwritable_parent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "file"
+            file.touch()
+            log = SessionLog(0, file)
+            log.close()
+            self.assertTrue(log.error)
+            self.assertFalse(log.ready)
 
     def test_source_crc_and_missing_steer(self):
         frame = feedback(10)
@@ -115,7 +208,9 @@ class NetworkGuiTest(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         with patch("host.apps.main_network_gui.DualSense") as device:
             device.return_value.name = "DualSense"
-            window = Console()
+            folder = tempfile.TemporaryDirectory()
+            self.addCleanup(folder.cleanup)
+            window = Console(log_dir=folder.name)
             self.assertIsNotNone(app)
             window.timer.stop()
             window.isActiveWindow = lambda: True
@@ -157,6 +252,8 @@ class NetworkGuiTest(unittest.TestCase):
             self.assertTrue(poll(10.46, r1=True)[22] & 8)
             window.link = None
             window.close()
+            self.assertTrue((window.recorder.path / "feedback.csv").exists())
+            self.assertFalse(window.recorder.worker.is_alive())
 
     def test_no_feedback_only_stops(self):
         cmd = bytearray(64)
