@@ -271,6 +271,9 @@ class Console(QWidget):
             limits.addWidget(QLabel(name), 0, i)
             limits.addWidget(self.field(key, .01 if key == "limit" else .1, high, default, 2), 1, i)
         common.addLayout(limits)
+        self.agile = QCheckBox("極座標にMode5を使用")
+        common.addLayout(row(self.agile, "機動性", self.field("agility", 0, 1, .4, 2),
+                             "方位優先度", self.field("yaw_priority", 0, 1, .6, 2)))
         self.stop_button = QPushButton("■  停止   × / Esc")
         self.stop_button.setObjectName("stop")
         self.stop_button.clicked.connect(self.stop)
@@ -364,6 +367,11 @@ class Console(QWidget):
             data[8:10] = encode_two_byte(self.heading, math.pi)
             struct.pack_into(">H", data, 24, 32767+round(speed*1000))
             data[26:28] = encode_two_byte(direction, 32.767)
+            if self.agile.isChecked():
+                data[23] = 5
+                data[28:32] = b"A1" + bytes(round(255*self.read(k)) for k in ("agility", "yaw_priority"))
+                struct.pack_into(">4HBH", data, 32, *([32767]*4), 1, 150)
+                data[43] = 20
         else:
             for i in range(4):
                 velocity = self.read(f"v{i}") if self.intent.enabled else 0

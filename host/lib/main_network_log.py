@@ -14,21 +14,24 @@ from host.lib.feedback.packet import UDP_4WS_SYNC1
 
 
 PAD = "left_x left_y right_x right_y r1 l1 cross triangle options up down left right".split()
-COMMAND = "tx_s counter mode flags target_heading_deg speed_m_s direction_rad".split()
+COMMAND = "tx_s counter mode flags target_heading_deg speed_m_s direction_rad agility yaw_priority strategy".split()
 TX = COMMAND + "gui_mode focused pad_connected".split() + PAD + ["l2", "r2", "packet_hex"]
 RX = ("rx_s machine_type cycle echo drive_code fault battery_v imu_yaw_deg yaw_rate_est_deg_s".split()
       + [f"{key}_{i}" for key in ("rpm", "steer_deg", "steer_temp_c") for i in range(4)]
+      + "relative_deg ref_vx ref_vy abs_cmd_a0 abs_cmd_a1 abs_cmd_a2 abs_cmd_a3".split()
       + COMMAND)
 
 
 def command_fields(now, packet):
     body = packet[1:]
     mode, flags = body[CONTROL_MODE], body[FLAGS]
-    polar = mode == 3 and flags & (1 << PAD_POLAR_BIT)
+    agile = mode == 5 and body[28:30] == b"A1" and flags & (1 << PAD_POLAR_BIT)
+    polar = (mode == 3 or agile) and flags & (1 << PAD_POLAR_BIT)
     return [now, packet[0], mode, flags,
             decode_two_byte(body, 8, 180) if polar else None,
             decode_two_byte(body, 24, 32.767) if polar else None,
-            decode_two_byte(body, 26, 32.767) if polar else None]
+            decode_two_byte(body, 26, 32.767) if polar else None,
+            body[30]/255 if agile else None, body[31]/255 if agile else None, body[40] if agile else None]
 
 
 def finite(value):
@@ -128,6 +131,8 @@ class SessionLog:
                 row.extend(finite(getattr(p, f"motor_feedback_{i}") * 60) for i in range(4))
                 row.extend(finite(math.degrees(x)) for x in p.steering_angle)
                 row.extend(None if atlas and t == 0 else t for t in p.temp_steering_motor)
+                row.extend([p.diff_angle_deg, p.output_vel_x, p.output_vel_y,
+                            *p.motor_current] if atlas and matched[2] == 5 and matched[-1] is not None else [None]*7)
                 pending.append((now, row + matched))
             elif kind == "drive":
                 cycle, echo, code = args

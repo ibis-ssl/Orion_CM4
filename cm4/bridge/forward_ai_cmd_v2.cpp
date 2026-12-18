@@ -18,6 +18,7 @@
 // 正しい（crane 断で G474 の connected_ai が false になるのが旧構成の期待挙動）。
 // 位置制御パスは CM4 が check_counter を採番するのでそのゲートが成立せず、
 // 時間ベースのレート（--tx-rate-hz）で送る。
+#include "atlas_strategy.h"
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
@@ -567,6 +568,7 @@ int main(int argc, char * argv[])
 
   bool has_command = false;
   long long command_time_ms = 0;
+  AtlasStrategy strategy;
   bool has_feedback = false;
   bool machine_mismatch = false;
   long long feedback_time_ms = 0;
@@ -710,6 +712,7 @@ int main(int argc, char * argv[])
                 mismatch ? "does not match" : "matches", machine.c_str());
         machine_mismatch = mismatch;
       }
+      if (!mismatch && atlas) strategy.observe(feedback_buf, now_ms);
       if (mismatch || atlas) {
         has_feedback = false;
         continue;
@@ -803,10 +806,14 @@ int main(int argc, char * argv[])
     }
 
     // 機種不一致、Atlasでの位置制御、OrionでのAtlas専用要求は停止へ変換する。
-    if (machine_mismatch || (atlas && rx_control_mode == POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE) ||
+    bool invalid_strategy = atlas && rx_control_mode == 5 && (latest_cmd[FLAGS] & 0x20) &&
+        !strategy.plan(reinterpret_cast<uint8_t *>(uart_tx_buf), now_ms);
+    if (invalid_strategy || machine_mismatch || (atlas && rx_control_mode == POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE) ||
         (!atlas && (latest_cmd[FLAGS] & 0x30))) {
       applyPolarVelocity(reinterpret_cast<uint8_t *>(uart_tx_buf), 0, 0);
       applySafetyStop(reinterpret_cast<uint8_t *>(uart_tx_buf));
+      // 帰還欠測から復帰してもR1を離すまで再始動しない。
+      if (invalid_strategy) uart_tx_buf[FLAGS] = 8;
     }
 
     // cksum計算

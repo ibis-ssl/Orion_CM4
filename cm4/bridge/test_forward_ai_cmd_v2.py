@@ -177,10 +177,11 @@ class Bridge(object):
     def send_config(self, kp, decel, tolerance, robot_id=0xFF):
         self.tx.sendto(build_config_packet(kp, decel, tolerance, robot_id), ("127.0.0.1", self.config_port))
 
-    def frames(self):
+    def frames(self, latest=False):
         """--debug 出力を 72 バイトのリスト列として返す（送信順）。"""
         out = []
-        for line in self._read_log().splitlines():
+        lines = self._read_log().splitlines()
+        for line in reversed(lines) if latest else lines:
             tokens = HEX_TOKEN.findall(line.strip())
             if len(tokens) != UART_PACKET_SIZE:
                 continue
@@ -188,6 +189,8 @@ class Bridge(object):
                 continue
             # pritBinData は uint8_t へキャスト済みだが、比較前に念のため下位 1 バイトへ正規化する。
             out.append([int(t, 16) & 0xFF for t in tokens])
+            if latest:
+                break
         return out
 
     def close(self):
@@ -236,6 +239,25 @@ class ForwardAiCmdV2Test(unittest.TestCase):
         bridge.send_command(build_command(2, POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE))
         time.sleep(.1)
         self.assertTrue(bridge.frames()[-1][FLAGS] & 8)
+
+    def test_atlas_strategy_anchor_and_expiry(self):
+        bridge = self.start(12760, extra_args=["--machine", "atlas"])
+        cmd = bytearray(build_command(1, 5, flags=0x20))
+        struct.pack_into(">HH2sBB4HBH", cmd, 24, 33067, 32767, b"A1", 0, 255, *([32767]*4), 1, 150)
+        fb = bytearray(build_feedback(0, 0))
+        fb[1] = 0xeb
+        struct.pack_into(">4H", fb, 100, 36044, 32767, 32767, 32767)
+        fb[2] = feedback_crc8(fb)
+        bridge.tx.sendto(fb, ("127.0.0.1", bridge.feedback_port))
+        bridge.send_command(cmd)
+        time.sleep(.1)
+        frame = bridge.frames()[-1]
+        self.assertEqual(frame[23], 5)
+        self.assertAlmostEqual(int.from_bytes(frame[32:34], "big"), 35909, delta=1)
+        cmd[1] = 2
+        bridge.send_command(cmd)
+        time.sleep(.1)
+        self.assertEqual(bridge.frames()[-1][FLAGS], 8)
 
     def test_atlas_mismatch_stops_manual(self):
         bridge = self.start(12750, extra_args=["--machine", "atlas"])
@@ -383,7 +405,8 @@ class ForwardAiCmdV2Test(unittest.TestCase):
         stopped_at = None
         while time.time() - last_command_at < 0.5:
             bridge.send_feedback(0.0, 0.0)
-            frames = bridge.frames()
+            # 全履歴の再解析で停止検出時刻が遅れないよう、末尾の完全なフレームだけを読む。
+            frames = bridge.frames(latest=True)
             if frames and frames[-1][FLAGS] & (1 << STOP_EMERGENCY_BIT):
                 stopped_at = time.time()
                 break

@@ -77,6 +77,28 @@ class NetworkGuiTest(unittest.TestCase):
             self.assertEqual(tx["r1"], "1")
             self.assertEqual(tx["tx_s"], rows[0]["tx_s"])
 
+    def test_strategy_feedback_log(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = SessionLog(0, folder)
+            self.link.recorder = log
+            body = neutral_command()
+            body[22:24] = bytes([40, 5])
+            body[28:32] = b"A1" + bytes([102, 153])
+            body[40] = 1
+            self.link.send(body, log.start)
+            data = feedback(1)
+            struct.pack_into("<f", data, 20, -15)
+            struct.pack_into("<ff", data, 64, 1.25, -0.5)
+            data[56] = 12
+            data[2] = calc_feedback_crc8(data)
+            self.link.receive(data, self.robot, log.start+.01)
+            log.close()
+            with (log.path / "feedback.csv").open(encoding="utf-8-sig", newline="") as f:
+                row, = csv.DictReader(f)
+            self.assertEqual([row[k] for k in ("strategy", "agility", "yaw_priority", "relative_deg",
+                                              "ref_vx", "ref_vy", "abs_cmd_a0")],
+                             ["1", "0.4", "0.6", "-15.0", "1.25", "-0.5", "1.2"])
+
     def test_gui_session_auto_save(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from host.apps.main_network_gui import QApplication, Console
@@ -90,6 +112,15 @@ class NetworkGuiTest(unittest.TestCase):
             window.timer.stop()
             try:
                 window.pause.setChecked(True)
+                window.agile.setChecked(True)
+                window.fresh = True
+                with patch.object(window, "isActiveWindow", return_value=True):
+                    body = window.command()
+                    self.assertEqual(body[23], 5)
+                    self.assertEqual(body[28:32], b"A1" + bytes([102, 153]))
+                    self.assertEqual(body[40:43], bytes([1, 0, 150]))
+                    self.assertTrue(body[22] & 8)
+                window.agile.setChecked(False)
                 window.connect_link()
                 self.assertTrue(sent.wait(1))
                 window.clear_log()
