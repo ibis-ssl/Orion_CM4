@@ -123,15 +123,19 @@ class NetworkGuiTest(unittest.TestCase):
             window.timer.stop()
             try:
                 window.pause.setChecked(True)
-                window.agile.setChecked(True)
+                self.assertTrue(window.agile.isChecked())
+                self.assertTrue(window.tabs.tabText(0).startswith("5 A1"))
                 window.fresh = True
                 with patch.object(window, "isActiveWindow", return_value=True):
                     body = window.command()
                     self.assertEqual(body[23], 5)
-                    self.assertEqual(body[28:32], b"A1" + bytes([102, 153]))
+                    self.assertEqual(body[28:32], b"A1" + bytes([255, 153]))
                     self.assertEqual(body[40:43], bytes([1, 0, 150]))
                     self.assertTrue(body[22] & 8)
                 window.agile.setChecked(False)
+                self.assertTrue(window.tabs.tabText(0).startswith("3 "))
+                with patch.object(window, "isActiveWindow", return_value=True):
+                    self.assertEqual(window.command()[23], 3)
                 window.connect_link()
                 self.assertTrue(sent.wait(1))
                 window.clear_log()
@@ -278,7 +282,7 @@ class NetworkGuiTest(unittest.TestCase):
             self.assertFalse(poll(10.26, r1=True)[22] & 8)
             frame = poll(10.28, r1=True, left_y=-32768, right_x=-32768)
             self.assertEqual(struct.unpack_from(">HH", frame, 12), (32767 + 5000, 32767 + 3000))
-            self.assertEqual(frame[22:24], bytes.fromhex("20 03"))
+            self.assertEqual(frame[22:24], bytes.fromhex("20 05"))
             self.assertEqual(int.from_bytes(frame[24:26], "big"), 32767 + 3000)
             window.vision.setChecked(True)
             self.assertEqual(window.command()[22], 0x21)

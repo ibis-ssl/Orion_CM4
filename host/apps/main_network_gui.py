@@ -272,7 +272,10 @@ class Console(QWidget):
             limits.addWidget(self.field(key, .01 if key == "limit" else .1, high, default, 2), 1, i)
         common.addLayout(limits)
         self.agile = QCheckBox("極座標にMode5を使用")
-        common.addLayout(row(self.agile, "機動性", self.field("agility", 0, 1, .4, 2),
+        self.agile.toggled.connect(
+            lambda enabled: self.tabs.setTabText(0, "5 A1  極座標速度" if enabled else "3  極座標速度"))
+        self.agile.setChecked(True)
+        common.addLayout(row(self.agile, "機動性", self.field("agility", 0, 1, 1.0, 2),
                              "方位優先度", self.field("yaw_priority", 0, 1, .6, 2)))
         self.stop_button = QPushButton("■  停止   × / Esc")
         self.stop_button.setObjectName("stop")
