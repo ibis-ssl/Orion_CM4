@@ -71,6 +71,17 @@ def confirm_running_slot(port: str) -> None:
 class MainBootloader:
     def __init__(self, port: str) -> None:
         self.serial = serial.Serial(port, UART_BAUD, timeout=0.05)
+        self._init_protocol()
+
+    @classmethod
+    def from_serial(cls, port):
+        """保守要求から同じUARTを引き継ぐ。ポートは呼び出し側で閉じる。"""
+        boot = cls.__new__(cls)
+        boot.serial = port
+        boot._init_protocol()
+        return boot
+
+    def _init_protocol(self):
         self.rx = bytearray()
         self.sequence = secrets.randbelow(0x10000)
 

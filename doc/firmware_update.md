@@ -1,5 +1,40 @@
 # MCUファームウェア更新
 
+## Atlasの更新
+
+Radxa ZEROからMain、ステアID 0と1、電源基板の順に更新する。対象と転送条件は[Atlasの更新仕様](../specs/common/atlas_firmware_update.md)を参照する。初回のみ4WS_MainFWの `doc/atlas_update.md` に従ってST-Linkでブートとアプリを導入する。Main単体のDebug／Release ELFで上書きするとJ13から更新できなくなる。
+
+1. 安定した給電を用意し、全輪を浮かせて固定する。走行、充電、キック、RTTデバッグを停止し、停止と電源電圧を確認する。
+2. 4WS_MainFWで `pwsh -File Script/build_atlas.ps1` を実行する。`build/slot0/app.bin` と `build/slot1/app.bin` をそれぞれ `0.bin`、`1.bin` としてRadxaの `~/atlas-fw/` に置く。ステアはV4用アプリ `G474_SWCLDvier.bin`、電源はノード100用 `F303_boost_app.bin` を同じ場所に `steer.bin`、`power.bin` として置く。保存設定とブートを含む全Flashイメージは使わない。
+3. Radxaのリポジトリで `cm4/firmware/atlas_updater.py` と `main_ab_updater.py` を同じ版に揃える。Python 3.9以上とpyserialが必要。両ブリッジを停止してJ13を占有する。通信が途切れても処理が継続できる端末で、以下を1行ずつ実行する。各行の結果を確認し、失敗時は次へ進まない。
+
+```bash
+cd ~/Orion_CM4
+.venv/bin/python -c 'import serial; print(serial.VERSION)'
+sudo systemctl stop orion-command orion-feedback
+atlas_fw() { .venv/bin/python cm4/firmware/atlas_updater.py "$@"; }
+atlas_fw info
+atlas_fw main ~/atlas-fw/0.bin ~/atlas-fw/1.bin
+atlas_fw steer0 ~/atlas-fw/steer.bin
+atlas_fw steer1 ~/atlas-fw/steer.bin
+atlas_fw power ~/atlas-fw/power.bin
+atlas_fw restart
+atlas_fw info
+```
+
+Mainは `state=4`（確定）、`step=0/1`（A/B）、`error=1`（周辺起動成功）を確認する。ステアと電源は各コマンドの `verified`、全バイトの書込み、CRCの一致を確認する。ステアの結果は最新1枚分で、Mainの再起動で消える。電源の `power version` が未取得なら配線、給電、CAN2と電源基板の応答を確認する。停止の通知がない場合は消去を開始できない。
+
+- Main転送中に途絶したら30秒以上待ち、`info` で起動先を確認する。仮起動中の `state=3` では同じ2ファイルを指定すると、実行中のサイズ・CRCと周辺起動を確認して確定する。`error=2` は周辺起動失敗。原因を解消して `restart` し、起動先を確認する。未確定のまま3回起動した次の起動では確定済みスロットに戻る。
+- CAN書込み中は電源を維持する。通信が切れた場合は `info` で処理中か調べる。処理中は再起動や別基板への更新を行わない。受信中断や失敗時は停止を維持し、同じ対象・同じファイルで再試行する。電源の `state=4 step=0 error=3 written=0` は出力停止を確認できず書込み前に中止した状態。電源基板のCANリセットは基板内のエラー保持時にだけ有効。
+- 作業終了後は以下で両ブリッジを起動する。帰還、電圧、全輪停止を確認し、走行前に操舵を初期校正する。
+
+```bash
+sudo systemctl start orion-feedback orion-command
+systemctl is-active orion-command orion-feedback
+```
+
+## Orionの更新
+
 CM4からUART接続のOrionMain（STM32G474）を更新し、OrionMainをゲートウェイとしてCAN上のSub、左右BLDC、Power（STM32F303）を更新する。OrionMainはA/Bスロット、CANノードは単一アプリ領域を使用する。転送データと書込み結果はCRC32Cで確認する。
 
 ## 事前準備と運用
