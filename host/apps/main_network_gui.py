@@ -253,7 +253,8 @@ class Console(QWidget):
         reset = QPushButton("ゼロに戻す")
         reset.clicked.connect(self.zero)
         self.vision = QCheckBox("検出あり")
-        self.vision.setChecked(True)
+        # 固定の0°でMainの表示方位を補正しない。模擬観測は明示操作で有効にする。
+        self.vision.setChecked(False)
         common.addLayout(row("Vision   X・Y・θ は 0 固定", self.vision, None, reset))
         common.addLayout(row("遅延", self.field("latency", 0, 65535, 18, 0, " ms"),
                              "経過", self.field("age", 0, 65535, 5, 0, " ms")))
