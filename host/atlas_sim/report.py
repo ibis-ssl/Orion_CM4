@@ -47,15 +47,15 @@ def report(folder, config, results):
     pages = [
         f"""<!DOCTYPE html><html lang="ja"><meta charset="UTF-8"><title>Atlas 走行評価</title>
 <style>body{{font:15px system-ui;color:#193349;background:#f5f7fa;margin:3% auto;max-width:1180px}}
-section{{background:white;margin:24px 0;padding:20px}}svg{{width:100%}}path{{stroke:#e4eaf0}}
-text{{font-size:12px;fill:#456;text-anchor:middle}}table{{width:100%;border-collapse:collapse}}
+section{{background:white;margin:24px 0;padding:20px;overflow:auto}}svg{{width:100%}}path{{stroke:#e4eaf0}}
+text{{font-size:12px;fill:#456;text-anchor:middle}}table{{font-size:12px;width:100%;border-collapse:collapse}}
 td,th{{text-align:right;padding:7px;border-bottom:1px solid #dce2ea}}figure{{width:48%;margin:0;display:inline-block}}
 span{{margin-right:18px;font-weight:700}}</style>
 <h1>Atlas 走行評価</h1><p>オフライン推定値です。図には乱数シード {seed} の軌跡を、表には
 {len(config["seeds"])} 回の中央値と達成回数を示します。時間は区間の開始から測定されます。</p>
 <p>到着は半径8 cm以内で判定し、停止区間では0.1 m/s以下を100 ms維持するまで待ちます。
 速度は指令方向に90%以上かつ横成分20%以下、または速度ベクトル誤差5%以内を100 ms維持した最初の時刻です。
-未達は中央値から除外されます。電流の二乗積分は4輪の合計で、消費電力量とは異なります。</p>"""
+未達は中央値から除外されます。電流の二乗積分は4輪の合計です。支持余裕は荷重中心から支持辺までの最短距離です。負になると支持辺まわりの浮き上がりが計算されます。重心が支持辺を越えると試行が終了します。摩擦・電流の時間は1輪以上が上限に達した累計です。</p>"""
     ]
     colors = ["#036c78", "#bc750b", "#8047ba", "#db3854", "#2563bc"]
     for name, stages in config["courses"].items():
@@ -92,13 +92,25 @@ span{{margin-right:18px;font-weight:700}}</style>
                     for r in results
                     if r["course"] == name and r["agility"] == g and r["stage"] == stage
                 ]
-                cells = [label, f"{stage} {'停止' if stop else '通過'}", goal]
+                cells = [
+                    label,
+                    sum(r["support_exceeded"] for r in rows),
+                    sum(r["tipped"] for r in rows),
+                    f"{stage} {'停止' if stop else '通過'}",
+                    goal,
+                ]
                 for k in (
                     "arrival_s",
                     "speed90_s",
                     "speed5pct_s",
                     "current2_A2s",
                     "steer_rad",
+                    "min_margin_mm",
+                    "peak_tilt_deg",
+                    "min_load_N",
+                    "friction_limit_ms",
+                    "current_limit_ms",
+                    "slip_loss_J",
                 ):
                     values = [r[k] for r in rows if r[k] is not None]
                     value = f"{median(values):.3f}" if values else "—"
@@ -119,6 +131,8 @@ span{{margin-right:18px;font-weight:700}}</style>
                 f"<th>{s}</th>"
                 for s in (
                     "設定",
+                    "支持限界超過 回",
+                    "転倒 回",
                     "区間",
                     "目標 m/s",
                     "到着 s",
@@ -126,6 +140,12 @@ span{{margin-right:18px;font-weight:700}}</style>
                     "誤差5% s",
                     "電流² A²s",
                     "総操舵 rad",
+                    "支持余裕 mm",
+                    "最大傾き °",
+                    "最小荷重 N",
+                    "摩擦 ms",
+                    "電流 ms",
+                    "滑り損失 J",
                 )
             )
             + "</tr>"

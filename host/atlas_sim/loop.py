@@ -11,12 +11,9 @@ import sys
 from collections import deque
 from pathlib import Path
 
-from .identify import DEN, RPM, X, Y
+from .contact import DT, Body
 
 ROOT = Path(__file__).resolve().parents[2]
-DT = 0.002
-Vec = ct.c_double * 4
-Limits = ct.c_int * 4
 # 0番機の校正端から30度内側の指令上限（mrad）
 LIMITS = (8328, 8340, 8341, 8315)
 
@@ -47,8 +44,13 @@ def build(fw, out):
 
 
 def strategy(lib):
-    plan = ct.CDLL(str(lib)).plan
-    plan.argtypes = [ct.POINTER(ct.c_uint8), ct.c_int, ct.c_double, Vec, Vec, Limits]
+    try:
+        plan = ct.CDLL(str(lib)).plan_uart
+    except AttributeError as e:
+        raise RuntimeError(
+            "--build でMainモックと操舵戦略を再ビルドしてください"
+        ) from e
+    plan.argtypes = [ct.POINTER(ct.c_uint8), ct.c_int, ct.c_char_p, ct.c_int]
     plan.restype = ct.c_int
     return plan
 
@@ -76,10 +78,8 @@ def command(plan, ms, agility, speed, direction, plant, stop=False):
         if not plan(
             (ct.c_uint8 * 64).from_buffer(p),
             ms,
-            plant.yaw,
-            Vec(*plant.angle),
-            Vec(*plant.rpm),
-            Limits(*LIMITS),
+            plant.frame,
+            plant.received,
         ):
             raise RuntimeError("Radxaの候補選択に失敗しました")
     return p.hex()
@@ -95,17 +95,26 @@ def exchange(proc, plant, packet=""):
     line = " ".join(map(str, values)) + (" " + packet if packet else "")
     proc.stdin.write(line + "\n")
     proc.stdin.flush()
-    out = list(map(float, proc.stdout.readline().split()))
+    fields, _, frame = proc.stdout.readline().partition("|")
+    out = list(map(float, fields.split()))
+    plant.ms += 2 if plant.ms else 20
+    if frame:
+        plant.frame = bytes.fromhex(frame)
+        if len(plant.frame) != 208:
+            raise RuntimeError("Mainの帰還サイズが異常です")
+        plant.received = plant.ms
     if len(out) != 14:
         raise RuntimeError(f"Main模擬制御の応答異常 {proc.poll()} {line}")
     return out
 
 
-class Plant:
+class Plant(Body):
     def __init__(self, params, seed, noise):
+        super().__init__(params)
+        self.frame = None
+        self.received = self.ms = 0
         self.p, self.rng, self.noise = params, random.Random(seed), noise
-        self.x = self.y = self.yaw = self.omega = self.vx = self.vy = 0.0
-        self.angle, self.rpm = [0.0] * 4, [0.0] * 4
+        self.angle = [0.0] * 4
         self.delay = [deque([0.0] * (s["delay_ms"] // 2)) for s in params["steering"]]
         self.usage = self.travel = self.distance = 0.0
 
@@ -113,7 +122,7 @@ class Plant:
         p = self.p
         if tick % 20 == 0:
             self.disturbance = [self.rng.gauss(0, self.noise) for _ in range(5)]
-        vx = vy = moment = 0.0
+        amps = []
         for j, s in enumerate(p["steering"]):
             target, ma = out[2 + 3 * j : 4 + 3 * j]
             self.delay[j].append(target * 0.001)
@@ -123,25 +132,7 @@ class Plant:
             delta = max(-DT * s["rate"], min(DT * s["rate"], delta))
             self.travel += abs(delta)
             self.angle[j] += delta
-            self.usage += (ma * 0.001) ** 2 * DT
-            v = self.rpm[j] / RPM
-            # 動いていないときは観測残差で自走させない。クーロン抵抗で零を越えない。
-            disturbance = self.disturbance[j] * p["accel_noise"] * min(1, abs(v) / 0.15)
-            v += (ma * 0.001 * p["accel_per_amp"] - p["viscous"] * v + disturbance) * DT
-            v = math.copysign(max(0, abs(v) - DT * p["rolling"]), v)
-            self.rpm[j] = v * RPM
-            u, w = v * math.cos(self.angle[j]), -v * math.sin(self.angle[j])
-            vx += u / 4
-            vy += w / 4
-            moment += X[j] * w - Y[j] * u
-        moving = min(1, sum(map(abs, self.rpm)) / (4 * RPM * 0.15))
-        self.omega = p["yaw_gain"] * moment / DEN + moving * (
-            p["yaw_bias"] + p["yaw_noise"] * self.disturbance[4]
-        )
-        self.yaw += DT * self.omega
-        vy += 0.004 * self.omega
-        c, s = math.cos(self.yaw), math.sin(self.yaw)
-        self.vx, self.vy = vx * c - vy * s, vx * s + vy * c
-        self.x += self.vx * DT
-        self.y += self.vy * DT
+            amps.append(ma * 0.001)
+        self.advance(self.angle, amps, p, self.disturbance)
+        self.usage += sum(a * a for a in self.current) * DT
         self.distance += math.hypot(self.vx, self.vy) * DT

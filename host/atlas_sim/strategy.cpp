@@ -8,18 +8,15 @@
 #define EXPORT
 #endif
 
-extern "C" EXPORT int plan(uint8_t *packet, int ms, double yaw, const double *angles,
-                           const double *rpm, const int *limits) {
+// 状態はMainの送信フレームからのみ更新する。時間は試行開始からのms。
+extern "C" EXPORT int plan_uart(uint8_t *packet, int ms, const uint8_t *frame, int received) {
     static AtlasStrategy s;
     if (ms == 0) s = AtlasStrategy{};
-    s.valid = s.ranged = true;
-    s.stamp = s.range_stamp = ms;
-    s.yaw = yaw * 180 / M_PI;
-    for (int i = 0; i < 4; ++i) {
-        s.angle[i] = angles[i];
-        s.rps[i] = rpm[i]/60;
-        s.lower[i] = -limits[i];
-        s.upper[i] = limits[i];
+    if (frame) {
+        if (!isFeedbackPacketValid(frame, FEEDBACK_PACKET_SIZE) || frame[1]!=FEEDBACK_SYNC1_4WS)
+            return 0;
+        s.observe(reinterpret_cast<const char *>(frame), received);
+        s.bounds(frame + FEEDBACK_PACKET_SIZE + 8 + 48, received);
     }
     return s.plan(packet, ms);
 }

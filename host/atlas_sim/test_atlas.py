@@ -7,7 +7,9 @@ import unittest
 from io import StringIO
 from pathlib import Path
 
-from .loop import ROOT, RPM, Plant, plant_args, strategy
+from .contact import DT, G, X, Y, loads
+from .identify import RPM
+from .loop import ROOT, Plant, command, exchange, plant_args, strategy
 from .run import run
 
 PARAMS = json.loads(Path(__file__).with_name("atlas0.json").read_text())
@@ -29,7 +31,62 @@ class AtlasTest(unittest.TestCase):
             before = p.rpm[0]
             p.step(i, [0] * 14)
             self.assertTrue(0 <= p.rpm[0] <= before)
-        self.assertEqual(p.rpm[0], 0)
+        self.assertAlmostEqual(p.rpm[0], 0)
+
+    def test_load_transfer(self):
+        for ax, ay in ((0, 0), (14, 0), (10, 10), (-9, -9)):
+            f, margin = loads(2, 0.03, ax, ay)
+            self.assertGreater(margin, 0)
+            self.assertGreaterEqual(min(f), 0)
+            self.assertAlmostEqual(sum(f), 2 * G)
+            self.assertAlmostEqual(sum(x * n for x, n in zip(X, f)), -2 * 0.03 * ax)
+            self.assertAlmostEqual(sum(y * n for y, n in zip(Y, f)), -2 * 0.03 * ay)
+        self.assertLess(loads(2, 0.03, 17, 0)[1], 0)
+        self.assertLess(loads(2, 0.03, -14, 0)[1], 0)
+
+    def test_brief_and_sustained_overload(self):
+        p = Plant(PARAMS, 0, 0)
+
+        def apply(ax):
+            normal, margin = loads(2, 0.03, ax, 0)
+            return p.rock.step(p.cfg, ax, 0, normal, margin)
+
+        n = apply(18)
+        self.assertGreater(p.rock.angle, 0)
+        self.assertEqual(n[0] + n[3], 0)
+        for _ in range(10):
+            apply(0)
+        self.assertIsNone(p.rock.edge)
+        for _ in range(300):
+            apply(18)
+            if p.rock.tipped:
+                break
+        self.assertTrue(p.rock.tipped)
+
+    def test_cornering_reaction(self):
+        # 等速で車輪軸だけを回す。駆動電流は直進抵抗の補償分に固定。
+        p = Plant(PARAMS, 0, 0)
+        p.vx = 0.8
+        p.rpm = [0.8 * RPM] * 4
+        amps = (PARAMS["rolling"] + PARAMS["viscous"] * 0.8) / PARAMS["accel_per_amp"]
+        for i in range(100):
+            p.advance([p.yaw - i * DT * 0.8 / 0.35] * 4, [amps] * 4, PARAMS, [0] * 5)
+            self.assertFalse(p.limited or p.saturated)
+        self.assertAlmostEqual(sum(p.side_force), 2 * 0.8**2 / 0.35, delta=0.1)
+        self.assertLess(abs(sum(p.long_force)), 0.1)
+        self.assertLess(p.normal[2], p.normal[1])
+
+    def test_lift_and_slip(self):
+        p = Plant(PARAMS, 0, 0)
+        p.transfer_x = p.transfer_y = 10
+        p.current = [10.0] * 4
+        p.advance([0] * 4, [10] * 4, PARAMS, [0] * 5)
+        self.assertEqual(p.normal[3], 0)
+        self.assertEqual(p.long_force[3], 0)
+        self.assertGreater(p.slip[3], 0)
+        self.assertTrue(p.limited and p.saturated)
+        for n, t, b in zip(p.normal, p.long_force, p.side_force):
+            self.assertLessEqual(t * t + b * b, (p.cfg["mu"] * n) ** 2 + 1e-8)
 
     def test_seed(self):
         def trial(seed):
@@ -40,6 +97,25 @@ class AtlasTest(unittest.TestCase):
 
         self.assertEqual(trial(1), trial(1))
         self.assertNotEqual(trial(1), trial(2))
+
+    @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
+    def test_uart(self):
+        plan = strategy(LIB)
+        p = Plant(PARAMS, 0, 0)
+        with subprocess.Popen(plant_args(FW), stdin=-1, stdout=-1, text=True) as proc:
+            exchange(proc, p, command(plan, 0, 1, 0, 0, p, True))
+            self.assertEqual(p.frame[:2], bytes([0xAB, 0xEB]))
+            packet = command(plan, 20, 1, 0.8, 0, p)
+            exchange(proc, p, packet)
+            for _ in range(5):
+                exchange(proc, p)
+            self.assertEqual(p.frame[3], bytes.fromhex(packet)[1])
+            self.assertEqual(p.frame[184:186], bytes([0xAB, 0xEE]))
+            with self.assertRaises(RuntimeError):
+                command(plan, p.received + 41, 1, 0.8, 0, p)
+            p.frame = p.frame[:-1] + bytes([p.frame[-1] ^ 1])
+            with self.assertRaises(RuntimeError):
+                command(plan, p.ms, 1, 0.8, 0, p)
 
     @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
     def test_course(self):
@@ -60,6 +136,9 @@ class AtlasTest(unittest.TestCase):
                 )
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["current_limit_ms"], 0)
+            self.assertEqual(rows[0]["friction_limit_ms"], 0)
+            self.assertGreater(rows[0]["min_margin_mm"], 0)
             self.assertTrue(
                 all(not r["timeout"] and r["remaining_m"] <= 0.08 for r in rows)
             )

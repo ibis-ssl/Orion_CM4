@@ -48,7 +48,11 @@ def run(proc, plan, params, seed, noise, agility, name, trace):
         reach = on_target = None
         done = False
         usage, travel, distance = p.usage, p.travel, p.distance
-        peak_yaw = 0
+        peak_yaw = peak_current = peak_slip = 0
+        min_load = min_margin = math.inf
+        saturated = limited = lifted = exceeded = 0
+        tilt = 0.0
+        loss = p.loss
         while tick - start < 6000:
             if tick % 10 == 0:
                 # 20 msごとに位置をフィードバックし、通過点を順番に追う。
@@ -72,6 +76,15 @@ def run(proc, plan, params, seed, noise, agility, name, trace):
             out = exchange(proc, p, packet)
             p.step(tick, out)
             tick += 1
+            min_load = min(min_load, *p.normal)
+            min_margin = min(min_margin, p.margin)
+            peak_current = max(peak_current, *map(abs, p.current))
+            peak_slip = max(peak_slip, *map(abs, p.slip))
+            saturated += int(p.saturated)
+            limited += int(p.limited)
+            exceeded += int(p.margin < 0)
+            tilt = max(tilt, p.rock.angle)
+            lifted += int(min(p.normal) < 1e-6)
             elapsed = (tick - start) * DT
             peak_yaw = max(peak_yaw, abs(p.yaw))
             along = p.vx * math.cos(direction) + p.vy * math.sin(direction)
@@ -97,7 +110,9 @@ def run(proc, plan, params, seed, noise, agility, name, trace):
             arrived = index == len(points) - 1 and remaining <= 0.08
             settled = settled + 1 if arrived and math.hypot(p.vx, p.vy) <= 0.10 else 0
             done = settled >= 50 if stop else arrived
-            if tick % 10 == 0 or done:
+            if p.rock.tipped:
+                done = False
+            if tick % 10 == 0 or done or p.rock.tipped:
                 trace.writerow(
                     [
                         tick * DT,
@@ -115,9 +130,21 @@ def run(proc, plan, params, seed, noise, agility, name, trace):
                         *out,
                         *p.angle,
                         *p.rpm,
+                        *p.current,
+                        *p.normal,
+                        *p.long_force,
+                        *p.side_force,
+                        *p.slip,
+                        p.ax,
+                        p.ay,
+                        p.omega,
+                        p.margin,
+                        math.degrees(p.rock.angle),
+                        p.saturated,
+                        p.limited,
                     ]
                 )
-            if done:
+            if done or p.rock.tipped:
                 break
         rows.append(
             {
@@ -131,7 +158,19 @@ def run(proc, plan, params, seed, noise, agility, name, trace):
                 "arrival_s": elapsed if done else None,
                 "speed90_s": reach,
                 "speed5pct_s": on_target,
-                "timeout": not done,
+                "timeout": not done and not p.rock.tipped,
+                "support_exceeded": min_margin < 0,
+                "support_exceeded_ms": exceeded * 2,
+                "peak_tilt_deg": round(math.degrees(tilt), 4),
+                "tipped": p.rock.tipped,
+                "min_margin_mm": round(1000 * min_margin, 3),
+                "min_load_N": round(min_load, 3),
+                "lift_ms": 2 * lifted,
+                "friction_limit_ms": 2 * saturated,
+                "current_limit_ms": 2 * limited,
+                "peak_current_A": round(peak_current, 3),
+                "peak_slip_mps": round(peak_slip, 4),
+                "slip_loss_J": round(p.loss - loss, 4),
                 "remaining_m": round(remaining, 4),
                 "distance_m": round(p.distance - distance, 3),
                 "peak_yaw_deg": round(math.degrees(peak_yaw), 2),
@@ -175,6 +214,7 @@ def main():
         parser.error("初回は --build を指定してください")
     plan = strategy(lib)
     params = json.loads(args.params.read_text(encoding="utf8"))
+    params["physics"] = Plant(params, 0, 0).cfg
     config = {
         "params": params,
         "seeds": args.seeds,
@@ -223,7 +263,28 @@ def main():
                             for i in range(4)
                             for k in ("target_mrad", "ma", "target_rpm")
                         ]
-                        + [f"{k}{i}" for k in ("angle_rad", "rpm") for i in range(4)]
+                        + [
+                            f"{k}{i}"
+                            for k in (
+                                "angle_rad",
+                                "rpm",
+                                "current_A",
+                                "load_N",
+                                "long_N",
+                                "side_N",
+                                "slip_mps",
+                            )
+                            for i in range(4)
+                        ]
+                        + [
+                            "ax",
+                            "ay",
+                            "omega",
+                            "margin_m",
+                            "tilt_deg",
+                            "friction_limit",
+                            "current_limit",
+                        ]
                     )
                     rows = run(proc, plan, params, seed, args.noise, g, name, w)
                 if proc.returncode:

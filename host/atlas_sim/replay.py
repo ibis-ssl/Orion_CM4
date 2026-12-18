@@ -8,7 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .loop import ROOT, RPM, Plant, exchange, plant_args
+from .identify import RPM
+from .loop import ROOT, Plant, exchange, plant_args
 
 
 def load(directory, name):
@@ -43,6 +44,7 @@ def replay(proc, directory, params, start, end):
     exchange(proc, plant, stop.hex())
     idx = 0
     log = []
+    margins = []
     # GUI受信時刻の通信遅延は、先頭帰還と最初の送信の差で合わせる。
     for tick in range(
         round((float(rows[-1]["rx_s"]) - float(rows[0]["rx_s"])) * 500) + 2
@@ -52,7 +54,16 @@ def replay(proc, directory, params, start, end):
             packet = packets[idx].hex()
             idx += 1
         plant.step(tick, exchange(proc, plant, packet))
-        log.append((plant.vx, plant.vy, plant.yaw))
+        if plant.rock.tipped:
+            raise ValueError("転倒限界のため再生を終了しました")
+        margins.append(plant.margin)
+        wheel = (
+            np.mean(
+                np.array(plant.rpm) * np.exp(1j * (plant.yaw - np.array(plant.angle)))
+            )
+            / RPM
+        )
+        log.append((plant.vx, plant.vy, plant.yaw, wheel.real, wheel.imag))
     rx = np.array([float(r["rx_s"]) for r in rows])
     sim = np.asarray(log)[np.rint((rx - rx[0]) * 500).astype(int)]
     angle = np.radians([[float(r[f"steer_deg_{i}"]) for i in range(4)] for r in rows])
@@ -61,7 +72,12 @@ def replay(proc, directory, params, start, end):
     yaw -= yaw[0]
     measured = (velocity * np.exp(-1j * angle)).mean(axis=1) * np.exp(1j * yaw)
     predicted = sim[:, 0] + 1j * sim[:, 1]
+    odo = sim[:, 3] + 1j * sim[:, 4]
     return {
+        "wheel_speed_mae_mps": float(np.mean(abs(abs(odo) - abs(measured)))),
+        "wheel_vector_mae_mps": float(np.mean(abs(odo - measured))),
+        "min_margin_mm": round(min(margins) * 1000, 3),
+        "support_exceeded_ms": 2 * sum(m < 0 for m in margins),
         "samples": len(rows),
         "speed_mae_mps": float(np.mean(abs(abs(predicted) - abs(measured)))),
         "vector_mae_mps": float(np.mean(abs(predicted - measured))),
