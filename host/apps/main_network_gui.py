@@ -266,7 +266,7 @@ class Console(QWidget):
                              "経過", self.field("age", 0, 65535, 5, 0, " ms")))
         limits = QGridLayout()
         for i, (key, name, high, default) in enumerate([
-                ("accel", "加速度 m/s²", 20, .5), ("limit", "速度 m/s", 5, .05),
+                ("accel", "加速度 m/s²", 20, 5), ("limit", "速度 m/s", 5, 3),
                 ("omega", "角速度 rad/s", 10, 2)]):
             limits.addWidget(QLabel(name), 0, i)
             limits.addWidget(self.field(key, .01 if key == "limit" else .1, high, default, 2), 1, i)
