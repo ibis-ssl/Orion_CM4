@@ -702,6 +702,10 @@ int main(int argc, char * argv[])
     while (1) {
       const int fb_n = recv(feedback_sock, feedback_buf, sizeof(feedback_buf), MSG_TRUNC);
       if (fb_n < 0) break;
+      if (atlas && fb_n == 24) {
+        strategy.bounds(reinterpret_cast<const uint8_t *>(feedback_buf), now_ms);
+        continue;
+      }
       if (!isFeedbackPacketValid(feedback_buf, (size_t)fb_n)) {
         feedback_discard_count++;
         continue;
@@ -806,6 +810,8 @@ int main(int argc, char * argv[])
     }
 
     // 機種不一致、Atlasでの位置制御、OrionでのAtlas専用要求は停止へ変換する。
+    if (rx_control_mode != 5 || !(latest_cmd[FLAGS] & 0x20) || !has_command || now_ms-command_time_ms>=100 || machine_mismatch)
+      strategy.reset();
     bool invalid_strategy = atlas && rx_control_mode == 5 && (latest_cmd[FLAGS] & 0x20) &&
         !strategy.plan(reinterpret_cast<uint8_t *>(uart_tx_buf), now_ms);
     if (invalid_strategy || machine_mismatch || (atlas && rx_control_mode == POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE) ||

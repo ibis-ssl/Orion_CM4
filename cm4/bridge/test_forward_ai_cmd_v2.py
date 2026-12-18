@@ -39,7 +39,7 @@ from packet_codec import (  # noqa: E402
     CHECK_COUNTER, CMD_SIZE, CONTROL_MODE, CONTROL_MODE_ARGS, DRIBBLE_POWER, FEEDBACK_POS_X_OFFSET,
     FEEDBACK_POS_Y_OFFSET, FEEDBACK_SIZE, FEEDBACK_SYNC, FLAGS, KICK_POWER,
     LINEAR_VELOCITY_LIMIT_HIGH, INPUT_PACKET_SIZE, STOP_EMERGENCY_BIT, TARGET_GLOBAL_POS_X_HIGH,
-    TERMINAL_VELOCITY_HIGH, build_config_packet, build_packet, feedback_crc8, encode_two_byte as enc)
+    TERMINAL_VELOCITY_HIGH, build_config_packet, build_packet, frame_crc8, feedback_crc8, encode_two_byte as enc)
 from packet_codec import MODE_POLAR_VELOCITY as POLAR_VELOCITY_TARGET_MODE  # noqa: E402
 from packet_codec import MODE_POSITION_TARGET as POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE  # noqa: E402
 
@@ -249,6 +249,9 @@ class ForwardAiCmdV2Test(unittest.TestCase):
         struct.pack_into(">4H", fb, 100, 36044, 32767, 32767, 32767)
         fb[2] = feedback_crc8(fb)
         bridge.tx.sendto(fb, ("127.0.0.1", bridge.feedback_port))
+        bounds = bytearray(struct.pack("<8B8h", 171, 238, 0, 1, fb[4], fb[3], 15, 0, *([-8300,8300]*4)))
+        bounds[2] = frame_crc8(bounds)
+        bridge.tx.sendto(bounds, ("127.0.0.1", bridge.feedback_port))
         bridge.send_command(cmd)
         time.sleep(.1)
         frame = bridge.frames()[-1]
@@ -258,6 +261,35 @@ class ForwardAiCmdV2Test(unittest.TestCase):
         bridge.send_command(cmd)
         time.sleep(.1)
         self.assertEqual(bridge.frames()[-1][FLAGS], 8)
+
+    def test_atlas_unwind_and_stop(self):
+        # 実機と別ポートの疑似UARTで、速度ゼロを保ったときだけ巻き戻す。
+        bridge = self.start(12780, extra_args=["--machine", "atlas"])
+        cmd = bytearray(build_command(1, 5, flags=0x20))
+        cmd[8:12] = bytes([127, 255, 0, 0])
+        struct.pack_into(">HH2sBB4HBHBB", cmd, 24, 32767, 32767, b"A1", 255, 153,
+                         *([32767]*4), 1, 150, 20, 0)
+        fb = bytearray(build_feedback(0, 0))
+        fb[1] = 0xeb
+        struct.pack_into(">4H", fb, 100, 39320, 26214, 32767, 32767)
+        fb[2] = feedback_crc8(fb)
+        bounds = bytearray(struct.pack("<8B8h", 171, 238, 0, 1, fb[4], fb[3], 15, 0,
+                                      -8330,8330,-8342,8342,-8351,8351,-8320,8320))
+        bounds[2] = frame_crc8(bounds)
+        for i in range(1, 24):
+            cmd[1] = i
+            if i == 23:
+                cmd[22] = 40
+            for data in (fb, bounds):
+                bridge.tx.sendto(data, ("127.0.0.1", bridge.feedback_port))
+            bridge.send_command(cmd)
+            time.sleep(.02)
+        frames = bridge.frames()
+        self.assertEqual(frames[0][44], 0)
+        self.assertEqual(frames[-2][44], 1)
+        self.assertAlmostEqual(int.from_bytes(frames[-2][32:34], "big"), 32767, delta=2)
+        self.assertEqual(frames[-1][44], 0)
+        self.assertEqual(frames[-1][FLAGS], 40)
 
     def test_atlas_mismatch_stops_manual(self):
         bridge = self.start(12750, extra_args=["--machine", "atlas"])

@@ -20,12 +20,21 @@ public:
         if (isFeedbackSync1(data_[1])) {
           if (used_ < FEEDBACK_PACKET_SIZE) return;
           if (isFeedbackPacketValid(data_, FEEDBACK_PACKET_SIZE)) {
-            diag_ = false;
+            range_ = diag_ = false;
             paired_ = data_[1] == FEEDBACK_SYNC1_4WS;
             cycle_ = data_[4];
             echo_ = data_[3];
             feedback(data_);
             used_ = 0;
+            return;
+          }
+        } else if (range_ && data_[1] == 0xee) {
+          if (used_ < 24) return;
+          if (data_[2] == feedbackCrc8(data_+3,21) && data_[3] == 1 &&
+              data_[4] == cycle_ && data_[5] == echo_) {
+            status(data_);
+            used_ = 0;
+            range_ = false;
             return;
           }
         } else if (diag_ && data_[1] == 0xed) {
@@ -35,6 +44,7 @@ public:
             status(data_);
             used_ = 0;
             diag_ = false;
+            range_ = true;
             return;
           }
         } else if (paired_ && data_[1] == DRIVE_STATUS_SYNC) {
@@ -50,7 +60,7 @@ public:
           }
         }
       }
-      paired_ = diag_ = false;
+      range_ = paired_ = diag_ = false;
       --used_;
       memmove(data_, data_ + 1, used_);
     }
@@ -59,6 +69,6 @@ public:
 private:
   uint8_t data_[FEEDBACK_PACKET_SIZE]{};
   size_t used_ = 0;
-  bool paired_ = false, diag_ = false;
+  bool paired_ = false, diag_ = false, range_ = false;
   uint8_t cycle_ = 0, echo_ = 0;
 };
