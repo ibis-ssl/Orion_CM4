@@ -55,8 +55,12 @@ span{{margin-right:18px;font-weight:700}}</style>
 {len(config["seeds"])} 回の中央値と達成回数を示します。時間は区間の開始から測定されます。</p>
 <p>到着は半径8 cm以内で判定し、停止区間では0.1 m/s以下を100 ms維持するまで待ちます。
 速度は指令方向に90%以上かつ横成分20%以下、または速度ベクトル誤差5%以内を100 ms維持した最初の時刻です。
-未達は中央値から除外されます。電流の二乗積分は4輪の合計です。支持余裕は荷重中心から支持辺までの最短距離です。負になると支持辺まわりの浮き上がりが計算されます。重心が支持辺を越えると試行が終了します。摩擦・電流の時間は1輪以上が上限に達した累計です。</p>"""
+方向差は指令と移動速度がともに0.1 m/s以上のときの角度差の絶対値です。経路誤差は予定の線分・円弧からの最短距離です。未達は中央値から除外されます。電流の二乗積分は4輪の合計です。支持余裕は荷重中心から支持辺までの最短距離です。負になると支持辺まわりの浮き上がりが計算されます。重心が支持辺を越えると試行が終了します。摩擦・電流の時間は1輪以上が上限に達した累計です。</p>"""
     ]
+    if config.get("corner_speed") is not None:
+        pages.append(
+            f"<p>迎撃点の通過速度設定は {config['corner_speed']} m/s です。</p>"
+        )
     colors = ["#036c78", "#bc750b", "#8047ba", "#db3854", "#2563bc"]
     for name, stages in config["courses"].items():
         title = {
@@ -71,7 +75,7 @@ span{{margin-right:18px;font-weight:700}}</style>
         speeds = []
         table = []
         for j, g in enumerate([None, *config["agility"]]):
-            color = colors[j % len(colors)]
+            color = colors[j] if j < len(colors) else f"hsl({(j * 137) % 360},65%,38%)"
             label = "m3" if g is None else f"m5-{g}"
             pages.append(f'<span style="color:{color}">{label}</span>')
             with (folder / f"{name}-{label}-{seed}.csv").open(encoding="utf8") as f:
@@ -101,6 +105,12 @@ span{{margin-right:18px;font-weight:700}}</style>
                 ]
                 for k in (
                     "arrival_s",
+                    "direction_mae_deg",
+                    "direction_p95_deg",
+                    "path_rms_mm",
+                    "path_p95_mm",
+                    "path_max_mm",
+                    "vector_rms_mps",
                     "speed90_s",
                     "speed5pct_s",
                     "current2_A2s",
@@ -136,6 +146,12 @@ span{{margin-right:18px;font-weight:700}}</style>
                     "区間",
                     "目標 m/s",
                     "到着 s",
+                    "平均方向差 °",
+                    "方向差 P95 °",
+                    "経路 RMS mm",
+                    "経路 P95 mm",
+                    "経路最大 mm",
+                    "速度差 RMS m/s",
                     "90% s",
                     "誤差5% s",
                     "電流² A²s",

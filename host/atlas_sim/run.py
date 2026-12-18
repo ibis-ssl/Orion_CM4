@@ -8,6 +8,7 @@ import os
 import subprocess
 from pathlib import Path
 
+from .accuracy import Accuracy
 from .loop import DT, ROOT, Plant, build, command, exchange, plant_args, strategy
 from .report import report
 
@@ -37,12 +38,13 @@ COURSES = {
 }
 
 
-def run(proc, plan, params, seed, noise, agility, name, trace):
+def run(proc, plan, params, seed, noise, agility, name, trace, corner_speed=None):
     p = Plant(params, seed, noise)
     exchange(proc, p, command(plan, 0, agility, 0, 0, p, True))
     tick = 0
     rows = []
     for stage, (points, goal, stop) in enumerate(COURSES[name], 1):
+        accuracy = Accuracy(COURSES[name], stage, name == "arc_exit" and stage == 1)
         start = tick
         index = held = settled = precise = 0
         reach = on_target = None
@@ -64,6 +66,11 @@ def run(proc, plan, params, seed, noise, agility, name, trace):
                 gap = math.hypot(gx - p.x, gy - p.y)
                 direction = math.atan2(gy - p.y, gx - p.x)
                 speed = goal
+                # 迎撃点に到達する前から減速し、通過後も次の目標へ連続して指令する。
+                if name == "intercept" and stage == 1 and corner_speed is not None:
+                    speed = min(
+                        goal, math.sqrt(corner_speed**2 + 2 * 3.5 * max(0, gap - 0.08))
+                    )
                 if stop and index == len(points) - 1:
                     speed = (
                         min(goal, math.sqrt(2 * 3.5 * gap), 5 * gap)
@@ -75,6 +82,7 @@ def run(proc, plan, params, seed, noise, agility, name, trace):
                 packet = ""
             out = exchange(proc, p, packet)
             p.step(tick, out)
+            errors = accuracy.sample(p.x, p.y, p.vx, p.vy, speed, direction)
             tick += 1
             min_load = min(min_load, *p.normal)
             min_margin = min(min_margin, p.margin)
@@ -142,6 +150,7 @@ def run(proc, plan, params, seed, noise, agility, name, trace):
                         math.degrees(p.rock.angle),
                         p.saturated,
                         p.limited,
+                        *errors,
                     ]
                 )
             if done or p.rock.tipped:
@@ -158,6 +167,7 @@ def run(proc, plan, params, seed, noise, agility, name, trace):
                 "arrival_s": elapsed if done else None,
                 "speed90_s": reach,
                 "speed5pct_s": on_target,
+                **accuracy.summary(),
                 "timeout": not done and not p.rock.tipped,
                 "support_exceeded": min_margin < 0,
                 "support_exceeded_ms": exceeded * 2,
@@ -197,7 +207,12 @@ def main():
     parser.add_argument("--noise", type=float, default=1.0)
     parser.add_argument("--agility", type=float, nargs="+", default=[0.6, 0.8, 1.0])
     parser.add_argument("--courses", choices=COURSES, nargs="+", default=list(COURSES))
+    parser.add_argument(
+        "--corner-speed", type=float, help="迎撃点の通過速度指令の上限 [m/s]"
+    )
     args = parser.parse_args()
+    if args.corner_speed is not None and not 0 <= args.corner_speed <= 3:
+        parser.error("corner-speedは0～3で指定してください")
     if not 0 <= args.noise <= 5 or any(not 0 <= g <= 1 for g in args.agility):
         parser.error("noiseは0～5、agilityは0～1で指定してください")
     args.out.mkdir(parents=True, exist_ok=True)
@@ -219,6 +234,7 @@ def main():
         "params": params,
         "seeds": args.seeds,
         "noise": args.noise,
+        "corner_speed": args.corner_speed,
         "agility": args.agility,
         "courses": {k: COURSES[k] for k in args.courses},
     }
@@ -284,9 +300,22 @@ def main():
                             "tilt_deg",
                             "friction_limit",
                             "current_limit",
+                            "path_mm",
+                            "direction_abs_deg",
+                            "vector_error_mps",
                         ]
                     )
-                    rows = run(proc, plan, params, seed, args.noise, g, name, w)
+                    rows = run(
+                        proc,
+                        plan,
+                        params,
+                        seed,
+                        args.noise,
+                        g,
+                        name,
+                        w,
+                        args.corner_speed,
+                    )
                 if proc.returncode:
                     raise RuntimeError(f"Main終了コード {proc.returncode}")
                 results.extend(rows)

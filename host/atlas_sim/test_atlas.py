@@ -7,10 +7,11 @@ import unittest
 from io import StringIO
 from pathlib import Path
 
+from .accuracy import Accuracy
 from .contact import DT, G, X, Y, loads
 from .identify import RPM
 from .loop import ROOT, Plant, command, exchange, plant_args, strategy
-from .run import run
+from .run import COURSES, run
 
 PARAMS = json.loads(Path(__file__).with_name("atlas0.json").read_text())
 FW = ROOT.parent / "CubeProjects/4WS_MainFW/build/host-tests/test_drivers.exe"
@@ -20,6 +21,25 @@ if not LIB.exists():
 
 
 class AtlasTest(unittest.TestCase):
+    def test_reference_geometry(self):
+        path = Accuracy(COURSES["intercept"], 2)
+        self.assertAlmostEqual(path.distance(2.35, 1.375), 0)
+        self.assertAlmostEqual(path.distance(2.7, 0.75), 0.1)
+        arc = Accuracy(COURSES["arc_exit"], 1, True)
+        self.assertAlmostEqual(arc.distance(0.36, 0.35), 0.01)
+        self.assertAlmostEqual(arc.distance(0, 0.7), 0)
+        self.assertAlmostEqual(arc.distance(-0.1, 0), 0.1)
+        path = Accuracy(COURSES["slalom"], 1)
+        self.assertAlmostEqual(path.distance(1.25, -0.01), 0)
+
+    def test_accuracy(self):
+        a = Accuracy(COURSES["slalom"], 1)
+        self.assertIsNone(a.sample(0, 0, 0, 0, 1, 0)[1])
+        self.assertIsNone(a.summary()["direction_mae_deg"])
+        self.assertEqual(a.sample(0, 0, -1, 0, 1, 0)[1], 180)
+        self.assertLess(a.sample(0, 0, -1, -0.001, 1, 3.141)[1], 0.1)
+        self.assertAlmostEqual(a.summary()["direction_coverage"], 2 / 3)
+
     def test_rest_and_rolling(self):
         p = Plant(PARAMS, 7, 1)
         for i in range(100):
