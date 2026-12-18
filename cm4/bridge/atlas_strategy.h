@@ -14,7 +14,18 @@ struct AtlasStrategy {
   int lower[4]{}, upper[4]{}, neutral[4]{};
   uint8_t cycle = 0, echo = 0;
 
-  void reset() { winding = false; quiet = -1; }
+  long long planned_at = -1;
+  int counter = -1;
+  long long switched[4]{};
+  double previous[4]{}, last_direction = 0, turn = 0;
+  bool was_slow = false;
+
+  void reset() {
+    winding = false;
+    quiet = planned_at = counter = -1;
+    turn = 0;
+    for (auto &at : switched) at = -1000;
+  }
 
   void bounds(const uint8_t *p, long long now) {
     ranged = false;
@@ -63,7 +74,7 @@ struct AtlasStrategy {
     // 静止中は同じ車輪軸方向で中立に近い角度を固定する。
     double heading = (raw(p+8)-32767)*M_PI/32767 - yaw*M_PI/180;
     if (raw(p+24)!=32767 || speed>0.05 || std::abs(std::remainder(heading,2*M_PI))>0.01745) {
-      reset();
+      winding = false; quiet = -1;
     } else if (quiet<0) {
       quiet = now;
     } else if (now-quiet>=250 && outside && !winding) {
@@ -75,10 +86,27 @@ struct AtlasStrategy {
     }
     p[44] = winding;
     double slow = std::clamp((0.15-speed)/0.10,0.0,1.0);
-    float direction = (raw(p+26)-32767)*0.001f - yaw*M_PI/180;
+    double direction = (raw(p+26)-32767)*0.001 - yaw*M_PI/180;
+    // 1 kHzの再評価で同じ指令の履歴を進めない。
+    bool moving = raw(p+24)>32777;
+    bool fresh = counter != p[1];
+    double elapsed = (now-planned_at)*0.001;
+    double delta = std::remainder(direction-last_direction,2*M_PI);
+    bool continuous = moving && planned_at>=0 && elapsed>=0 && elapsed<0.1 &&
+                      std::abs(delta)<0.5 && !(slow>0 && !was_slow);
+    if (fresh && continuous && elapsed>=0.005) {
+      double rate = std::clamp(delta/elapsed,-7.0,7.0);
+      turn += elapsed/(0.06+elapsed)*(rate-turn);
+    } else if (!continuous) {
+      turn = 0;
+    }
     for (int i=0; i<4; ++i) {
       double anchor = angle[i];
-      if (raw(p+24)>32777) {
+      if (moving) {
+        double wheel = std::abs(rps[i])*60.0/3501.4;
+        double horizon = 0.10+0.20/(1+wheel);
+        double predicted = std::clamp(turn*horizon,-1.5,1.5);
+        double follow = previous[i]-delta;
         double best = 1e9;
         for (int k=-12; k<=12; ++k) {
           double t = -direction + k*M_PI;
@@ -87,16 +115,38 @@ struct AtlasStrategy {
           // 低速時は端に近い候補のコストを上げる。
           double span = (t<0 ? -lower[i] : upper[i])*0.001;
           double cost = std::abs(t-angle[i]) + slow*1.25*std::max(0.0,std::abs(t)-0.45*span);
+          // 同じ候補を保ち、可動端を越える予測が出たら低速の輪から切り替える。
+          if (continuous) {
+            double future = t-predicted;
+            double margin = std::min(future-lower[i]*0.001,upper[i]*0.001-future);
+            double switching = std::abs(t-follow)>M_PI/2 ? 1.0+std::min(wheel,1.0) : 0.0;
+            // 実舵が追いつく前に予測が変化しても、範囲内なら短時間は選択を維持する。
+            if (switching && switched[i]>0 && now-switched[i]<180) switching += 12.0;
+            double travel_time = std::abs(t-angle[i])/12.0;
+            cost += switching + travel_time*std::min(wheel,1.0);
+            if (std::abs(turn)>0.25 && margin<0.10) {
+              cost += std::min(6.0,10*(0.10-margin))/(1+wheel);
+            }
+          }
           if (reverse && std::abs(rps[i]) > raw(p+41)*0.05836)
             cost += std::min(2.0, std::abs(rps[i])*0.025);
           if (cost<best) { best=cost; anchor=t; }
         }
         if (best==1e9) return false;
+        if (fresh && continuous && std::abs(anchor-follow)>M_PI/2) switched[i]=now;
+        if (fresh && !continuous) switched[i]=0;
       }
       int mrad = winding ? neutral[i] : int(std::lround(anchor*1000));
+      if (fresh) previous[i] = anchor;
       int code = 32767 + std::clamp(mrad,lower[i],upper[i]);
       p[32+2*i] = code>>8;
       p[33+2*i] = code&255;
+    }
+    if (fresh) {
+      counter = p[1];
+      planned_at = moving ? now : -1;
+      last_direction = direction;
+      was_slow = slow>0;
     }
     return true;
   }

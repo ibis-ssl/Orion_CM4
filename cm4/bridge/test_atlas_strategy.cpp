@@ -14,7 +14,7 @@ int main() {
     memcpy(r+8+4*i,&lo,2); memcpy(r+10+4*i,&hi,2);
   }
   r[2]=feedbackCrc8(r+3,21);
-  auto update=[&](int ms) {s.observe((char*)f,ms); s.bounds(r,ms); return s.plan(p,ms);};
+  auto update=[&](int ms) {++p[1]; s.observe((char*)f,ms); s.bounds(r,ms); return s.plan(p,ms);};
   auto angle=[&](int i){return s.raw(p+32+2*i)-32767;};
   assert(!s.plan(p,0));
   assert(update(0) && angle(0)==6283 && angle(1)==3142 && angle(2)==-6283 && angle(3)==-3142);
@@ -35,4 +35,32 @@ int main() {
   assert(!update(400));
   r[6]=7; r[2]=feedbackCrc8(r+3,21);
   assert(!update(420));
+
+  // ±πの折り返しを通る連続旋回。指令の重複で予測角速度を変えない。
+  r[6]=15; r[2]=feedbackCrc8(r+3,21);
+  word(p+24,35767);
+  for (int n=0;n<30;++n) {
+    double theta=2.6+0.05*n;
+    word(p+26,32767+std::lround(1000*std::remainder(theta,2*M_PI)));
+    word(f+100,32767-std::lround(theta*32767/(10*M_PI)));
+    int ms=500+n*20;
+    assert(update(ms) && std::abs(angle(0)+theta*1000)<2);
+    double rate=s.turn;
+    assert(s.plan(p,ms+1) && s.turn==rate);
+  }
+  assert(s.turn>2 && s.turn<3);
+  // 正側の端へ近づく低速輪では、到達前に内側の候補へ移る。
+  s.reset();
+  for (int n=0;n<14;++n) {
+    double theta=7.4+0.05*n;
+    word(p+26,32767-std::lround(1000*std::remainder(theta,2*M_PI)));
+    word(f+100,32767+std::lround(theta*32767/(10*M_PI)));
+    assert(update(1200+n*20));
+  }
+  assert(angle(0)<6000);
+  // 実舵を外側に残したまま予測方向を変えても直ちに反転し直さない。
+  word(p+26,32767-std::lround(1000*std::remainder(7.90,2*M_PI)));
+  assert(update(1480) && angle(0)<6000);
+  p[22]=40;
+  assert(update(1500) && s.turn==0 && s.planned_at<0);
 }
