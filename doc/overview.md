@@ -40,6 +40,7 @@ specsの実装参照リンク → 担当repoの実装・操作文書
 | `host/apps/main_network_gui.py` | 4WS MainへのUDP指令、feedback表示、DualSenseでのモード選択・操舵初期校正・極座標操作・[Mode 5 A1の円弧走行・候補選択](bridge.md#atlasの円弧走行と候補選択)と[巻き戻し](bridge.md#atlasの低速操舵)、[制御診断とCSV自動保存](host_tools.md#走行ログの自動保存) | [ネットワークデバッグGUI](host_tools.md#main-network-gui) |
 | `host/lib/fleet/` | SSHによる複数台デプロイと設定配布 | [フリート管理](fleet.md) |
 | `host/robot-manager/` | Web管理UI | [ホストツール](host_tools.md) |
+| `host/atlas_sim` | Atlasの閉ループ走行評価と実機ログ同定 | [実行手順](atlas_sim.md) |
 | `cm4/bridge/cm4_sim.cpp` | ホストLinux上のCM4相当プロセス | [sim運用](simulation.md) |
 
 生成したC++バイナリは`cm4/bin/`、機体固有のHSV設定は`cm4/runtime/`に置く。

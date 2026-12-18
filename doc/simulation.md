@@ -1,5 +1,7 @@
 # CM4シミュレータの運用
 
+AtlasのMode 3・5と4輪の応答は[オフライン走行評価](atlas_sim.md)で比較する。
+
 `cm4/bridge/cm4_sim.cpp`はホストLinux上で実機CM4の位置制御を代行する。実機UARTは使わず、`position_controller.cpp`を実機ブリッジと共有する。CM4実機のランチャーからは起動しない。WindowsではWSL等のLinux環境を使う。
 
 crane・simulator-cliとの入力・出力形式、ポート、feedback条件、停止動作の差は[specsの接続契約](../specs/pc/simulation.md)を参照する。
