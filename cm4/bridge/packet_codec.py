@@ -26,6 +26,11 @@ def feedback_crc8(data):
     """128バイトfeedbackのbyte 3..127からCRC-8/ATMを計算する。"""
     if len(data) != FEEDBACK_SIZE:
         raise ValueError("feedbackは128バイトが必要")
+    return frame_crc8(data)
+
+
+def frame_crc8(data):
+    """同期とCRCの後ろから末尾までを計算する。"""
     crc = 0
     for value in data[3:]:
         crc ^= value

@@ -92,6 +92,9 @@ build_binaries() {
     g++ "${CXXFLAGS[@]}" "${BRIDGE_DIR}/test_feedback_stream.cpp" -o "${BIN_DIR}/test_feedback_stream.out" &
     pids+=($!)
 
+    g++ "${CXXFLAGS[@]}" "${BRIDGE_DIR}/test_atlas_strategy.cpp" -o "${BIN_DIR}/test_atlas_strategy.out" &
+    pids+=($!)
+
     # 位置制御ライブラリの単体テスト。
     g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" "${CONTROL_DIR}/test_position_controller.cpp" "${control_obj}" -o "${BIN_DIR}/test_position_controller.out" &
     pids+=($!)
@@ -118,6 +121,9 @@ run_tests() {
   log "パケットレイアウト検査を実行します"
   "${BIN_DIR}/robot_packet_layout_test.out"
   "${BIN_DIR}/test_feedback_stream.out"
+
+  log "Atlasの操舵範囲と巻き戻しを検証します"
+  "${BIN_DIR}/test_atlas_strategy.out"
 
   log "位置制御ライブラリの単体テストを実行します"
   "${BIN_DIR}/test_position_controller.out"
