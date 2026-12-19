@@ -33,6 +33,12 @@ python3 cm4/deploy/device.py check
 
 既設機で依存とカメラを導入済みの場合は、新しいソースを配置し、初回だけ `sudo python3 cm4/deploy/device.py register orion-cm4 1` のように登録してから `bash cm4/update.sh` を実行できます。構成を変更するときは旧サービスを停止・無効化し、実機設定を照合してから該当する構成のセットアップを行います。
 
+### Atlas 0番機のWi-Fi
+
+Radxa ZEROのオンボード無線 `orionwifi` では、機体用の5 GHzアクセスポイントを指定した `Atlas0-SSL-5G`（優先度60、省電力無効）が優先されます。別のアクセスポイントで同じSSIDを使う場合は、BSSIDを固定しない `SSL_ibis-Orion0`（優先度50）も自動接続の候補になります。どちらも機体IPは `192.168.20.100/24` です。
+
+`nmcli -f NAME,DEVICE,AUTOCONNECT,AUTOCONNECT-PRIORITY connection show` と `iw dev orionwifi link` で設定と接続先を確認します。固定を解除する場合は、機体停止中に管理者が `nmcli connection modify Atlas0-SSL-5G connection.autoconnect no` を実行し、`nmcli connection up SSL_ibis-Orion0 ifname orionwifi` で切り替えます。接続の切り替え中はWi-Fiが途切れます。
+
 ## 起動と確認
 
 - Orionでは `control_server.service` がHTTP APIを提供します。通常はAPI待機に戻り、ホストから起動します。初期導入時に限り `SKIP_APT_UPGRADE=1`、`SKIP_KERNEL_HEADERS=1`、既存のカメラ実行ファイルがある場合の `SKIP_CAMERA_BUILD=1` を指定できます。
