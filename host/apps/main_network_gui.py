@@ -608,7 +608,7 @@ class Console(QWidget):
             self.sensors.setText(
                 f"IMU方位  {display(fb['yaw'])} °　　相対方位  {display(fb['relative'])} °\n"
                 f"制限後目標 [m/s]　X  {display(tx, 2)}　Y  {display(ty, 2)}\n"
-                f"ボール検出  {fb['ball']}　　マウス品質  {display(fb['quality'], 0)}\n"
+                f"ボール検出  {fb['ball']}　マウス品質  {display(fb['quality'], 0)}　車輪矛盾度  {display(fb.get('residual'), 3)} m/s\n"
                 f"電源異常コード  {fb['fault']}　　異常値  {display(fb['fault_value'])}\n"
                 + ("駆動電流は指令の絶対値です。駆動モーター温度は未取得です。" if ready else ""))
         else:

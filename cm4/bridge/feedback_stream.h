@@ -28,6 +28,14 @@ public:
             used_ = 0;
             return;
           }
+        } else if (data_[1] == 0xef) {
+          if (used_ < 40) return;
+          if (data_[3] == 1 && data_[2] == feedbackCrc8(data_+3,37)) {
+            range_ = paired_ = diag_ = false;
+            status(data_);
+            used_ = 0;
+            return;
+          }
         } else if (range_ && data_[1] == 0xee) {
           if (used_ < 24) return;
           if (data_[2] == feedbackCrc8(data_+3,21) && data_[3] == 1 &&

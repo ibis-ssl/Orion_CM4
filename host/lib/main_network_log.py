@@ -24,7 +24,7 @@ DIAG = (["ff_gate", "accel_ratio"]
 RX = ("rx_s machine_type cycle echo drive_code fault battery_v imu_yaw_deg yaw_rate_est_deg_s".split()
       + [f"{key}_{i}" for key in ("rpm", "steer_deg", "steer_temp_c") for i in range(4)]
       + "relative_deg ref_vx ref_vy abs_cmd_a0 abs_cmd_a1 abs_cmd_a2 abs_cmd_a3".split()
-      + COMMAND + DIAG)
+      + COMMAND + DIAG + "wheel_rms_m_s odom_vx odom_vy odom_w global_vx global_vy pos_x pos_y vision_diff_deg mouse_x mouse_y mouse_dx mouse_dy".split())
 
 
 def diagnostic_fields(data):
@@ -100,16 +100,23 @@ class SessionLog:
         pending = deque()
         sent = {}
         diagnostics = {}
+        odometry = {}
         previous = None
 
         # 別ポートの駆動状態が先着・遅着するため照合期限まで受信順に保持する。
         def drain(now):
             while pending and now - pending[0][0] >= .1:
-                stamp, row = pending.popleft()
+                stamp, row, motion = pending.popleft()
                 sample, values = diagnostics.pop((row[2], row[3]), (-math.inf, None))
-                feedback.writerow(row + (values if abs(stamp-sample) < .1 else [None]*len(DIAG)))
-            while diagnostics and now-next(iter(diagnostics.values()))[0] >= .25:
-                diagnostics.pop(next(iter(diagnostics)))
+                at, rms, relative = odometry.pop((row[2], row[3]), (-math.inf, None, None))
+                if abs(stamp-at) < .1:
+                    row[RX.index("relative_deg")] = relative
+                else:
+                    rms = None
+                feedback.writerow(row + (values if abs(stamp-sample) < .1 else [None]*len(DIAG)) + [rms] + motion)
+            for cache in (diagnostics, odometry):
+                while cache and now-next(iter(cache.values()))[0] >= .25:
+                    cache.pop(next(iter(cache)))
 
         while not self.closed.is_set() or not self.events.empty():
             try:
@@ -123,6 +130,11 @@ class SessionLog:
                 previous = None
                 sent.clear()
                 diagnostics.clear()
+                odometry.clear()
+            elif kind == "odom":
+                data, = args
+                rms, relative = struct.unpack_from("<Hf", data, 6)
+                odometry[data[4], data[5]] = now, None if rms == 65535 else rms*.001, finite(relative)
             elif kind == "diag":
                 data, = args
                 diagnostics[data[4], data[5]] = now, diagnostic_fields(data)
@@ -156,12 +168,17 @@ class SessionLog:
                 row.extend(finite(getattr(p, f"motor_feedback_{i}") * 60) for i in range(4))
                 row.extend(finite(math.degrees(x)) for x in p.steering_angle)
                 row.extend(None if atlas and t == 0 else t for t in p.temp_steering_motor)
-                row.extend([p.diff_angle_deg, p.output_vel_x, p.output_vel_y,
+                row.extend([None, p.output_vel_x, p.output_vel_y,
                             *p.motor_current] if atlas and matched[2] == 5 and matched[-1] is not None else [None]*7)
-                pending.append((now, row + matched))
+                motion = [finite(x) for x in (
+                    p.local_odom_speed_mvf_x, p.local_odom_speed_mvf_y, p.local_odom_speed_mvf_w,
+                    p.global_odom_speed_x, p.global_odom_speed_y, p.vision_based_position_x,
+                    p.vision_based_position_y, p.diff_angle_deg, p.mouse_odom_x, p.mouse_odom_y,
+                    p.mouse_global_vel_x, p.mouse_global_vel_y)]
+                pending.append((now, row + matched, motion))
             elif kind == "drive":
                 cycle, echo, code = args
-                for _, row in reversed(pending):
+                for _, row, _ in reversed(pending):
                     if row[2] == cycle and row[3] == echo and row[4] is None:
                         row[4] = code
                         break

@@ -38,7 +38,7 @@ while time.monotonic() < expires:
                 expires = time.monotonic() + 5
             continue
         data, source = s.recvfrom(2048)
-        if active and source[0] == local and len(data) in (8, 24, 48, 128):
+        if active and source[0] == local and len(data) in (8, 12, 24, 48, 128):
             if not batch:
                 deadline = time.monotonic() + .002
             batch.append(len(data))

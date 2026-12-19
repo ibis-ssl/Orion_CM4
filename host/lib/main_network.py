@@ -3,6 +3,7 @@
 import ipaddress
 import math
 import socket
+import struct
 import threading
 import time
 from collections import deque
@@ -61,7 +62,7 @@ def telemetry(packet):
                 "echo": packet.check_counter, "cycle": packet.tx_cycle_count,
                 "capacitor": finite(packet.capacitor_boost_voltage),
                 "temperatures": tuple((v or None) if atlas else v for v in (packet.temp_fet, *packet.temp_coil)),
-                "yaw": finite(packet.imu_yaw_deg), "relative": finite(packet.diff_angle_deg),
+                "yaw": finite(packet.imu_yaw_deg), "relative": None, "residual": None,
                 "target": (finite(packet.output_vel_x), finite(packet.output_vel_y)),
                 "amps": packet.motor_current, "ball": packet.ball_detection[0], "quality": finite(packet.mouse_quality),
                 "fault_value": finite(packet.current_error_value),
@@ -165,6 +166,13 @@ class Link:
             self.pair(packet.tx_cycle_count, packet.check_counter, now, None)
 
     def receive_drive(self, data, source, now):
+        if len(data) == 12:
+            if (source == self.target[0] and data[:2] == b"\xab\xf0" and data[3] == 1
+                    and data[2] == crc8_atm(data[3:])):
+                self.extras["odom", data[4] % 16] = now, bytes(data)
+                if self.recorder:
+                    self.recorder.record("odom", now, bytes(data))
+            return
         if len(data) in (24, 48):
             diag = len(data) == 48
             if (source == self.target[0] and data[:2] == bytes([171, 237 if diag else 238])
@@ -273,10 +281,21 @@ class Link:
         while self.times and now - self.times[0] >= 1:
             self.times.popleft()
         diag, bounds = self.diagnostics(now)
+        fb = telemetry(self.latest) if self.fresh(now) else None
+        if fb and self.latest.sync1 == UDP_4WS_SYNC1:
+            for cycle, echo, stamp in reversed(self.cycles):
+                if now-stamp >= .1:
+                    break
+                at, frame = self.extras.get(("odom", cycle % 16), (0, None))
+                if frame and now-at < .1 and frame[4:6] == bytes((cycle, echo)):
+                    residual, angle = struct.unpack_from("<Hf", frame, 6)
+                    fb["relative"] = finite(angle)
+                    fb["residual"] = None if residual == 65535 else residual * .001
+                    break
         return {"drive": self.drive_status(now), "ip": self.ip, "rx": self.received, "hz": len(self.times), "errors": self.errors,
                     "samples": tuple(self.motion.samples) if self.fresh(now) else (),
                     "diag": diag, "bounds": bounds,
-                    "feedback": telemetry(self.latest) if self.fresh(now) else None,
+                    "feedback": fb,
                     "rtt": self.rtt if now - self.last_ack < 1 else None,
                     "tx": self.sent, "packet": self.last_packet, "streaming": self.command is not None}
 
@@ -304,7 +323,7 @@ class Link:
         # 中継では各フレームに1バイトの長さを付ける。CRCと周期の検証は通常受信と共通。
         while data:
             size = data[0]
-            if size not in (8, 24, 48, PACKET_SIZE) or size >= len(data):
+            if size not in (8, 12, 24, 48, PACKET_SIZE) or size >= len(data):
                 self.errors += 1
                 return
             handler = self.receive if size == PACKET_SIZE else self.receive_drive

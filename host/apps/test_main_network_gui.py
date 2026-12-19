@@ -249,7 +249,10 @@ class NetworkGuiTest(unittest.TestCase):
             body[40] = 1
             self.link.send(body, log.start)
             data = feedback(1)
-            struct.pack_into("<f", data, 20, -15)
+            struct.pack_into("<f", data, 20, 3)
+            odom = bytearray(struct.pack("<6BHf", 171, 240, 0, 1, 0, 1, 125, -15))
+            odom[2] = crc8_atm(odom[3:])
+            self.link.receive_drive(odom, self.robot, log.start+.009)
             struct.pack_into("<ff", data, 64, 1.25, -0.5)
             data[56] = 12
             data[2] = calc_feedback_crc8(data)
@@ -268,6 +271,7 @@ class NetworkGuiTest(unittest.TestCase):
             self.assertEqual([row[k] for k in ("accel_ratio", "steer_target_deg_1", "ff_ma_0",
                                                "pid_applied_ma_0", "cal_age_ms_1", "target_rpm_0")],
                              ["0.4", "", "-1200", "200", "3000", "-500"])
+            self.assertEqual((row["wheel_rms_m_s"], row["vision_diff_deg"]), ("0.125", "3.0"))
             self.assertEqual([row[k] for k in ("strategy", "agility", "yaw_priority", "relative_deg",
                                               "ref_vx", "ref_vy", "abs_cmd_a0")],
                              ["1", "0.4", "0.6", "-15.0", "1.25", "-0.5", "1.2"])

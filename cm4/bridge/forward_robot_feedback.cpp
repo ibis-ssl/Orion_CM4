@@ -1,5 +1,4 @@
-// このファイルは STM32 から UART で受信した 128 バイトのロボット状態パケットを、
-// host 側へ UDP multicast で転送し、あわせて同一 CM4 上の ai_cmd_v2.out へ
+// STM32の帰還にAtlasの移動推定を加え、無線と同一SBCの指令プロセスへ
 // loopback unicast で渡すブリッジを担当する。
 //
 // UART の読み手はこのプロセスだけにする。ai_cmd_v2.out が位置制御ループを
@@ -25,6 +24,7 @@
 #include <cstring>
 
 #include "feedback_stream.h"
+#include "atlas_odometry.h"
 
 // CM4のprimary UARTを示す安定名。現在はPL011 (/dev/ttyAMA0) に割り当てる。
 #define SERIAL_PORT "/dev/serial0"
@@ -152,13 +152,23 @@ int main(int argc, char * argv[])
   sockaddr_in status_addr = addr;
   status_addr.sin_port = htons(50300 + machine_number);  // 50400 + 機体番号
   FeedbackStream stream;
+  AtlasOdometry odometry;
   while (true) {
     size_t n = serial.read_some(boost::asio::buffer(buf, sizeof(buf)));
     for (size_t i = 0; i < n; ++i) {
       stream.feed(static_cast<uint8_t>(buf[i]), [&](const uint8_t * frame) {
+        if (frame[1] == FEEDBACK_SYNC1_4WS) {
+          uint8_t local[128], wire[128], diag[12];
+          odometry.update(frame,local,wire,diag);
+          sendto(sock, local, sizeof local, 0, (struct sockaddr *)&loopback_addr, sizeof(loopback_addr));
+          sendto(sock, wire, sizeof wire, 0, (struct sockaddr *)&addr, sizeof(addr));
+          sendto(sock, diag, sizeof diag, 0, (struct sockaddr *)&status_addr, sizeof(status_addr));
+          return;
+        }
         sendto(sock, frame, PACKET_SIZE, 0, (struct sockaddr *)&addr, sizeof(addr));
         sendto(sock, frame, PACKET_SIZE, 0, (struct sockaddr *)&loopback_addr, sizeof(loopback_addr));
       }, [&](const uint8_t * frame) {
+        if (frame[1] == 0xef) { odometry.prefix(frame); return; }
         if (frame[1] == 0xee) {
           sendto(sock, frame, 24, 0, (struct sockaddr *)&loopback_addr, sizeof(loopback_addr));
         }
