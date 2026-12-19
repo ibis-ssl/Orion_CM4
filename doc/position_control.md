@@ -81,11 +81,11 @@ range 付きの 2 バイトのフィールドはゼロ埋めすると `-32.767` 
 
 ## 経路追従
 
-mode 4 で `PATH_VALID=1` の指令を受けたとき、`--path-follow` を付けて起動していれば、CM4 が経路から `position_controller` への入力（目標位置、`terminal_velocity(_xy)`、`linear_velocity_limit`）を決める。**既定は無効**で、仕様どおり `cm4_sim` と実機で確かめるまでは受けた指令のサブゴールを使う。制御則（`computePositionControl`）は変えない。
+mode 4 で `PATH_VALID=1` の指令を受けたとき、`--path-follow` を付けて起動していれば、CM4 が経路から `position_controller` への入力（目標位置、`terminal_velocity(_xy)`、`linear_velocity_limit`）を決める。**既定は無効**で、無効のときは受けた指令のサブゴールを使う。実機で確かめた範囲と未確認の点は[仕様の確認事項](../specs/proposals/motion_control_packets.md#経路追従の確認事項)にある。制御則（`computePositionControl`）は変えない。
 
 - 計算は `cm4/control/path_follower.{h,cpp}`（transport 非依存。実機と `cm4_sim` が同じ翻訳単位をリンクする）。経路のバイト列の読み出しは `cm4/bridge/path_packet.h`。
 - 呼び出し順は、`computePathFollow()` → 入力の差し替え → `computePositionControl()` → `notifyPathFollowControlResult()`。停止点の通過判定に直前の制御結果（`AtTarget`）を使うため。
-- 手順は[仕様](../specs/proposals/motion_control_packets.md#経路追従の候補)の 1〜5 に従う。仕様の曖昧な点は次のように実装している。
+- 手順は[仕様](../specs/common/motion_control_packets.md#経路追従)の 1〜5 に従う。仕様に明記された解釈のうち、実装の要点は次のとおり。
   - 頂点 1 の進入方向は、機体から頂点 1 までの距離が 0.15 m 以上のときに更新した向きを保持する（頂点 0 の位置雑音で `φ_1` が揺れない）。
   - `L_i` は、頂点 `i` に隣り合う区間のうち区間 1 以降の短いほう（区間 0 は除く。後続区間は常に区間 1 以降）。
   - 停止点（途中の頂点で許容誤差 0）の通過判定は、直前の周期が `AtTarget` で実測速度（位置差分、50 ms 窓）が 0.05 m/s 未満、または停止点の 5 cm 以内に 0.5 s 留まったとき。

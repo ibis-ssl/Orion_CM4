@@ -1,8 +1,8 @@
 // このファイルは、mode 4 の経路 (PATH_*) から position_controller への入力
 // （目標点・通過速度・速度上限）を決める経路追従の計算を定義する責務を持つ。
 //
-// 仕様の正本は specs/proposals/motion_control_packets.md の「経路追従の候補」
-// （手順 1〜5、区間の選択、停止点）と specs/common/motion_control_packets.md。
+// 仕様の正本は specs/common/motion_control_packets.md の「経路追従」
+// （手順 1〜5、区間の選択、停止点）。
 //
 // 【最重要の制約】position_controller.h と同じく transport 非依存であること。
 // パケットのバイト列・UDP・ROS を知ってはならない。経路は bridge/path_packet.h が

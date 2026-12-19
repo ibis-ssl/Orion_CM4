@@ -1,6 +1,6 @@
 // このファイルは path_follower（経路追従）の単体テストを担当する。
 //
-// 仕様の正式化条件（specs/proposals/motion_control_packets.md「経路追従の候補」）:
+// 仕様の合格条件（specs/common/motion_control_packets.md「経路追従」。正式仕様にする前に確かめた条件）:
 //   (1) 内側への切り込みが許容誤差 δ 以内
 //   (2) 停止点を飛ばさない
 //   (3) 区間の選択が後戻りしない
