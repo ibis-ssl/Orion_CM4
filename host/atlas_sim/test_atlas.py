@@ -28,6 +28,59 @@ if not LIB.exists():
 
 class AtlasTest(unittest.TestCase):
     @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
+    def test_edge_resume_with_residual(self):
+        # G1に実走行時の約13.3度の偏差を残し、15度の境界と中立時の挙動を確認する。
+        edge = min(LIMITS[0], LIMITS[3]) / 1000
+        for agility in (None, 1):
+            for residual, speed in ((262, 1.9), (261, 1.9), (232, 1.9), (232, 0), (0, 1.9)):
+                with (
+                    self.subTest(agility=agility, residual=residual, speed=speed),
+                    subprocess.Popen(plant_args(FW), stdin=-1, stdout=-1, text=True) as proc,
+                ):
+                    plan = strategy(LIB)
+                    p = Plant(PARAMS, 1, 0)
+                    for i, delay in enumerate(p.delay):
+                        p.angle[i] = .065 - edge + (math.pi if i in (1, 2) else 0)
+                        for j in range(len(delay)):
+                            delay[j] = p.angle[i]
+                    exchange(proc, p, command(plan, 0, agility, 0, 0, p, True))
+                    for tick in range(650):
+                        goal = edge - math.tau + (-.065 if tick < 300 else .288)
+                        packet = command(plan, p.ms, agility, 1.9, goal, p) if tick % 10 == 0 else ""
+                        out = exchange(proc, p, packet)
+                        if out[2] > -7000:
+                            break
+                        p.step(tick, out)
+                    else:
+                        self.fail("反転が始まらない")
+                    p.rpm = [0] * 4
+                    p.omega = 0
+                    p.angle = [x * .001 for x in out[2::3]]
+                    p.angle[1] += .262
+                    refs = []
+                    for tick in range(-20, 70):
+                        if tick == 0:
+                            p.angle[1] += (residual - 262) * .001
+                        packet = command(plan, p.ms, agility, speed, goal, p) if tick % 10 == 0 else ""
+                        out = exchange(proc, p, packet)
+                        if tick < 0:
+                            self.assertEqual(out[4::3], [0] * 4)
+                            continue
+                        refs.append(math.hypot(*out[:2]))
+                        if not speed:
+                            # 中立でも方位補正は有効。並進指令は復活させない。
+                            self.assertAlmostEqual(refs[-1], 0, places=5)
+                        if residual > 261:
+                            self.assertEqual(out[4::3], [0] * 4)
+                    if residual <= 261 and speed:
+                        self.assertGreater(refs[5], 0)
+                        if residual:
+                            self.assertLess(refs[5], .04)
+                        else:
+                            self.assertGreater(refs[5], .04)
+                        self.assertGreater(refs[-1] - refs[-11], .09)
+
+    @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
     def test_front_wheels_at_edge(self):
         # G0・G3が操舵端、G1・G2は逆回転で同方向へ走る状態から方向を変更する。
         edge = min(LIMITS[0], LIMITS[3]) / 1000
