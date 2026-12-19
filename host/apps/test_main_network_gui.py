@@ -321,6 +321,15 @@ class NetworkGuiTest(unittest.TestCase):
             window.timer.stop()
             try:
                 window.pause.setChecked(True)
+                with patch.object(window, "link", self.link):
+                    window.show_status({})
+                    window.waiting_since -= 4
+                    window.show_status({})
+                    self.assertIn("マルチキャスト", window.state.text())
+                    self.assertIn("Wi-Fi", window.state.toolTip())
+                    with patch.object(self.link, "use_relay", True):
+                        window.show_status({})
+                        self.assertFalse(window.state.toolTip())
                 frame = feedback(1)
                 frame[29:32] = bytes([24, 25, 26])
                 frame[108:112] = bytes([27, 28, 29, 30])

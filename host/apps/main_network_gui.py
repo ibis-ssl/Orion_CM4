@@ -121,6 +121,7 @@ class Console(QWidget):
         super().__init__()
         self.setWindowTitle("4WS Main ・ ネットワークデバッグ")
         self.link = self.worker = None
+        self.waiting_since = None
         self.machine, self.interface, self.port = machine, interface, port
         self.fresh = self.world = self.calibrating = False
         self.last_poll = self.last_log = self.retry_at = 0
@@ -589,11 +590,24 @@ class Console(QWidget):
             if not ready:
                 self.stop()
         self.fresh = ready
+        if fb or not self.link or self.link.use_relay:
+            self.waiting_since = None
+        elif self.waiting_since is None:
+            self.waiting_since = time.monotonic()
+        self.state.setToolTip("")
         if fb:
             drive = data.get("drive") or "状態不明"
             self.state.setText(f"4WS 受信中 ／ Main {drive}" if fb["machine_type"] == "4ws" else "Orion 受信中・操作不可")
         else:
-            self.state.setText("feedback 待ち" if self.link else "自動接続待ち")
+            late = self.waiting_since is not None and time.monotonic() - self.waiting_since >= 3
+            if late:
+                self.state.setText("マルチキャスト帰還待ち ／ 接続を確認")
+                self.state.setToolTip(
+                    f"PC {self.link.ip} で有効な帰還がありません。機体の給電と接続先を確認してください。"
+                    "pingだけ応答する場合は、機体を停止してGUIを閉じ、機体用Wi-Fiを再接続してください。"
+                )
+            else:
+                self.state.setText("feedback 待ち" if self.link else "自動接続待ち")
         for label, text in zip(self.metrics, (data.get("hz","—"), display(data.get("rtt")),
                                              display(fb["battery"] if fb else None, 2), data.get("errors","—"))):
             label.setText(str(text))
