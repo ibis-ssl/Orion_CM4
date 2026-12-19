@@ -157,6 +157,9 @@ class TrackerHistory:
         bvy = -sin * robot.vx + cos * robot.vy
         ax = ay = accel = NAN
         with self.lock:
+            if self.samples and stamp == self.samples[-1].stamp:
+                # ER-Forceなどは同じフレームを複数回送る。重複は保持・保存しない。
+                return None
             if self.samples and (stamp < self.samples[-1].stamp or mono - self.samples[-1].mono > 1):
                 self.samples.clear()
             for old in reversed(self.samples):

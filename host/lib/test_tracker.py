@@ -81,6 +81,12 @@ class HistoryTest(unittest.TestCase):
         self.assertAlmostEqual(sample.bvx, 0.0, places=6)
         self.assertAlmostEqual(sample.bvy, -1.0, places=6)
 
+    def test_duplicate_frames_are_dropped(self):
+        h = TrackerHistory()
+        for _ in range(7):
+            h.add(0.0, 1, 5.0, robot_tuple(1.0))
+        self.assertEqual(len(h.snapshot()), 1)
+
     def test_invisible_robot_is_ignored(self):
         h = TrackerHistory()
         from host.lib.tracker import Robot
