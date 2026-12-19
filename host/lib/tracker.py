@@ -193,6 +193,8 @@ class TrackerReceiver:
         self.recorder = recorder
         self.history = TrackerHistory()
         self.error = None
+        self.packets = deque(maxlen=200)  # 復号できたパケットの受信時刻
+        self.robots_seen = ()  # 直近のパケットに含まれた(team, id)
         self.closed = threading.Event()
         self.thread = threading.Thread(target=self._run, name="tracker-rx", daemon=True)
 
@@ -217,6 +219,10 @@ class TrackerReceiver:
         rate = self.history.rate(now)
         if rate:
             return f"Tracker 受信中  {rate} Hz"
+        if self.packets and now - self.packets[-1] < 1:
+            seen = ", ".join(f"{name} {i}" for name, i in self.robots_seen) or "なし"
+            return (f"Tracker パケット受信中  {sum(1 for t in self.packets if now - t < 1)} Hz、"
+                    f"対象ロボット（{self.team} {self.robot_id}）なし　映っているロボット: {seen}")
         return "Tracker 未受信"
 
     def _open(self):
@@ -256,6 +262,11 @@ class TrackerReceiver:
 
     def handle(self, data, now):
         frame, stamp, robots = decode_tracker_packet(data)
+        if stamp is None:
+            return
+        self.packets.append(now)
+        names = {v: k for k, v in TEAMS.items()}
+        self.robots_seen = tuple((names.get(r.team, "?"), r.id) for r in robots)
         team = TEAMS.get(self.team, 0)
         for robot in robots:
             if robot.id == self.robot_id and robot.team == team:
