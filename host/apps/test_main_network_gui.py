@@ -34,6 +34,31 @@ def feedback(counter):
 class DualSenseTest(unittest.TestCase):
     guid = "030057564c050000e60c000000006800"
 
+    def test_heading_direction_hold_and_reset(self):
+        control = PadControl()
+
+        def poll(sample):
+            return control.update(sample, can_drive=True, can_calibrate=False, now=0)
+
+        poll(Sample())
+        self.assertTrue(poll(Sample(r1=True)).enabled)
+        for x, y, angle in [
+            (-32768, 0, 90), (32767, 0, -90), (0, 32767, 180),
+            (20000, 20000, -135), (-12000, -12000, 45), (0, -32768, 0),
+        ]:
+            for _ in range(10):
+                intent = poll(Sample(r1=True, right_x=x, right_y=y))
+                self.assertAlmostEqual(math.degrees(intent.heading), angle)
+            self.assertEqual(poll(Sample(r1=True, right_x=16383)).heading, intent.heading)
+            self.assertEqual(poll(Sample(r1=True)).heading, intent.heading)
+        intent = poll(Sample(r1=True, up=True, right_x=-16384))
+        self.assertEqual((intent.vx, intent.vy, intent.heading), (1, 0, math.pi/2))
+        self.assertEqual(poll(Sample()).heading, 0)
+        self.assertEqual(poll(Sample(r1=True)).heading, 0)
+        poll(Sample(r1=True, right_x=20000))
+        self.assertEqual(poll(None).heading, 0)
+        self.assertFalse(poll(Sample(r1=True, right_x=20000)).enabled)
+
     def test_wireless_identity(self):
         self.assertTrue(_is_dualsense("Wireless Controller", self.guid))
         self.assertFalse(_is_dualsense("Wireless Controller", self.guid.replace("e60c", "cc09")))
@@ -416,6 +441,7 @@ class NetworkGuiTest(unittest.TestCase):
             folder = tempfile.TemporaryDirectory()
             self.addCleanup(folder.cleanup)
             window = Console(log_dir=folder.name)
+            self.addCleanup(window.close)
             self.assertIsNotNone(app)
             window.timer.stop()
             window.isActiveWindow = lambda: True
@@ -445,7 +471,10 @@ class NetworkGuiTest(unittest.TestCase):
             self.assertEqual(int.from_bytes(frame[24:26], "big"), 32767 + 3000)
             window.vision.setChecked(True)
             self.assertEqual(window.command()[22], 0x21)
-            self.assertGreater(int.from_bytes(frame[8:10], "big"), 32767)
+            self.assertEqual(int.from_bytes(frame[8:10], "big"), 49150)
+            window.inputs["omega"].setValue(10)
+            self.assertEqual(poll(10.29, r1=True)[8:10], frame[8:10])
+            self.assertIn("+90.0°", window.vector.text())
             self.assertTrue(poll(10.30, r1=True, cross=True)[22] & 8)
             self.assertTrue(poll(10.32, r1=True)[22] & 8)
             poll(10.34)
@@ -457,6 +486,15 @@ class NetworkGuiTest(unittest.TestCase):
             window.show_status({})
             self.assertFalse(window.calibrating)
             self.assertTrue(poll(10.46, r1=True)[22] & 8)
+            window.fresh = True
+            poll(10.48)
+            window.agile.setChecked(False)
+            poll(10.50, r1=True)
+            frame = poll(10.52, r1=True, right_x=24000, right_y=-24000)
+            self.assertEqual(frame[23], 3)
+            self.assertEqual(int.from_bytes(frame[8:10], "big"), int(32767 * .75))
+            self.assertEqual(poll(10.54, r1=True)[8:10], frame[8:10])
+            self.assertEqual(int.from_bytes(poll(10.56)[8:10], "big"), 32767)
             window.link = None
             window.close()
             self.assertTrue((window.recorder.path / "feedback.csv").exists())

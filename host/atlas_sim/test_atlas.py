@@ -9,7 +9,9 @@ import unittest
 from io import StringIO
 from pathlib import Path
 
+from cm4.bridge.packet_codec import encode_two_byte
 from host.lib.atlas_motion import route_profile
+from host.lib.main_dualsense import PadControl, Sample
 
 from .accuracy import Accuracy
 from .contact import DT, G, X, Y, loads
@@ -63,8 +65,33 @@ class AtlasTest(unittest.TestCase):
                     self.assertGreater(min(map(abs, out[4::3])), 6000)
 
     @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
+    def test_stick_heading_hold(self):
+        # 右スティックを0.3秒だけ左へ倒し、中立復帰後も左向きまで旋回する。
+        for agility in (None, 1):
+            with (
+                self.subTest(agility=agility),
+                subprocess.Popen(plant_args(FW), stdin=-1, stdout=-1, text=True) as proc,
+            ):
+                p = Plant(PARAMS, 1, 0)
+                plan = strategy(LIB)
+                pad = PadControl()
+                for sample in (Sample(), Sample(r1=True)):
+                    pad.update(sample, can_drive=True, can_calibrate=False, now=0)
+                exchange(proc, p, command(plan, 0, agility, 0, 0, p, True))
+                for tick in range(2000):
+                    packet = ""
+                    if tick % 10 == 0:
+                        sample = Sample(r1=True, right_x=-32768 if tick < 150 else 0)
+                        intent = pad.update(sample, can_drive=True, can_calibrate=False, now=tick * DT)
+                        body = bytearray.fromhex(command(plan, p.ms, agility, 0, 0, p))
+                        body[8:10] = encode_two_byte(intent.heading, math.pi)
+                        packet = body.hex()
+                    p.step(tick, exchange(proc, p, packet))
+                self.assertAlmostEqual(math.degrees(p.yaw), 90, delta=2)
+
+    @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
     def test_manual_yaw_across_wrap(self):
-        # 右X最大で2.26秒間、2 rad/sで目標を積算し、その後は方位を維持する。
+        # 目標方位を2 rad/sで2.26秒間変化させ、±180°の境界を越えて保持する。
         for sign in (-1, 1):
             with (
                 self.subTest(sign=sign),

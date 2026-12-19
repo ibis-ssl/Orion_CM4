@@ -29,7 +29,7 @@ class Sample:
 class Intent:
     vx: float = 0.0
     vy: float = 0.0
-    yaw: float = 0.0
+    heading: float = 0.0  # R1で駆動を許可した時の前方を0 rad、左を正とする。
     enabled: bool = False
     toggle_frame: bool = False
     calibrate: bool = False
@@ -51,6 +51,7 @@ class PadControl:
 
     def reset(self):
         self.enabled = self.neutral_seen = False
+        self.heading = 0.0
         self.previous_r1 = self.previous_triangle = True
         self.options_ready = False
 
@@ -59,12 +60,11 @@ class PadControl:
             self.reset()
             return Intent()
         left, forward = stick(-sample.left_x, -sample.left_y)
-        yaw, _ = stick(-sample.right_x, 0)
         dpad = (sample.up, sample.down, sample.left, sample.right)
         neutral = not (left or forward or any(stick(sample.right_x, sample.right_y)) or any(dpad))
         if any(dpad):
-            # 十字キーが押されている間は、単独入力の方向にだけ並進する。
-            left = forward = yaw = 0.0
+            # 十字キーは並進だけを上書きし、右スティックの方位指定は独立させる。
+            left = forward = 0.0
             if sum(dpad) == 1:
                 forward = float(sample.up) - float(sample.down)
                 left = float(sample.left) - float(sample.right)
@@ -78,6 +78,12 @@ class PadControl:
             self.neutral_seen = False
         self.previous_r1 = sample.r1
 
+        # 中心付近で方向が不安定になるため、半径の半分以上でのみ目標を更新する。
+        if not self.enabled:
+            self.heading = 0.0
+        elif math.hypot(sample.right_x, sample.right_y) >= 16384:
+            self.heading = math.atan2(-sample.right_x, -sample.right_y)
+
         idle = not sample.r1 and neutral and not sample.cross and not sample.l1
         toggle = idle and sample.triangle and not self.previous_triangle
         self.previous_triangle = sample.triangle
@@ -89,7 +95,7 @@ class PadControl:
         calibrate = sample.options and self.options_ready
 
         scale = 1.0 if self.enabled else 0.0
-        return Intent(forward * scale, left * scale, yaw * scale, self.enabled, toggle, calibrate)
+        return Intent(forward * scale, left * scale, self.heading, self.enabled, toggle, calibrate)
 
 
 def _is_dualsense(name, guid):

@@ -123,7 +123,7 @@ class Console(QWidget):
         self.link = self.worker = None
         self.machine, self.interface, self.port = machine, interface, port
         self.fresh = self.world = self.calibrating = False
-        self.last_poll = self.last_log = self.retry_at = self.heading = 0
+        self.last_poll = self.last_log = self.retry_at = 0
         self.last_tx = 0
         self.last_packet = None
         self.controller = PadControl()
@@ -265,7 +265,7 @@ class Console(QWidget):
             value.setStyleSheet("font: bold 18px Consolas; color:#174572")
             self.polar_values.append(value)
             grid.addLayout(row(label, None, value), i, 1)
-        grid.addWidget(QLabel("SW7 = 0～2　左スティックで並進 ／ 右 X で目標方位を変更"), 3, 0, 1, 2)
+        grid.addWidget(QLabel("SW7 = 0～2　左で並進 ／ 右を半分以上倒して方位指定（上が0°、中立で保持）"), 3, 0, 1, 2)
         caution = QLabel("低速試験で回転数の振動を確認。接地走行は未検証です。")
         caution.setStyleSheet("color:#92400e;background:#fff4d6;padding:6px")
         grid.addWidget(caution, 4, 0, 1, 2)
@@ -298,7 +298,7 @@ class Console(QWidget):
         limits = QGridLayout()
         for i, (key, name, high, default) in enumerate([
                 ("accel", "加速度 m/s²", 20, 5), ("limit", "速度 m/s", 5, 3),
-                ("omega", "角速度 rad/s", 10, 2)]):
+                ("omega", "角速度上限 rad/s", 10, 2)]):
             limits.addWidget(QLabel(name), 0, i)
             limits.addWidget(self.field(key, .01 if key == "limit" else .1, high, default, 2), 1, i)
         common.addLayout(limits)
@@ -428,7 +428,7 @@ class Console(QWidget):
 
     def vector_values(self):
         speed = min(self.read("max"), self.read("outer"))
-        return self.intent.vx * speed, self.intent.vy * speed, self.intent.yaw * 10
+        return self.intent.vx * speed, self.intent.vy * speed, math.degrees(self.intent.heading)
 
     def command(self):
         if self.calibrating:
@@ -444,7 +444,7 @@ class Console(QWidget):
         if self.mode == 3:
             data[22] |= 1 << PAD_POLAR_BIT
             speed, direction = self.polar()
-            data[8:10] = encode_two_byte(self.heading, math.pi)
+            data[8:10] = encode_two_byte(self.intent.heading, math.pi)
             struct.pack_into(">H", data, 24, 32767+round(speed*1000))
             data[26:28] = encode_two_byte(direction, 32.767)
             if self.agile.isChecked():
@@ -554,7 +554,6 @@ class Console(QWidget):
         self.controller.reset()
         self.calibrating = False
         self.intent = Intent()
-        self.heading = 0
         self.operation.setText("停止中")
 
     def show_diagnostics(self, data):
@@ -661,17 +660,13 @@ class Console(QWidget):
             self.write("PAD    操舵校正要求を送信中" if self.calibrating else "PAD    操舵校正要求を解除")
         if self.mode == 6 and focused and self.intent.toggle_frame:
             self.world = not self.world
-        if self.mode == 3 and self.intent.enabled:
-            self.heading = math.remainder(self.heading + self.intent.yaw*self.read("omega")*dt, math.tau)
-        else:
-            self.heading = 0
         speed, direction = self.polar()
         for label, value in zip(self.polar_values, (f"{speed:.3f} m/s", f"{math.degrees(direction):+.1f}°",
-                                                    f"{math.degrees(self.heading):+.1f}°")):
+                                                    f"{math.degrees(self.intent.heading):+.1f}°")):
             label.setText(value)
         self.pad.set_axes(-self.intent.vy, -self.intent.vx)
-        x, y, yaw = self.vector_values()
-        self.vector.setText(f"{'world' if self.world else 'body'}　vx {x:+.3f}　vy {y:+.3f} m/s　ω {yaw:+.3f} rad/s")
+        x, y, heading = self.vector_values()
+        self.vector.setText(f"{'world' if self.world else 'body'}　vx {x:+.3f}　vy {y:+.3f} m/s　目標方位 {heading:+.1f}°")
         self.operation.setText("操舵校正要求中 ／ Options 解放で解除" if self.calibrating else
                                "停止 ／ DualSense 未接続" if not sample else
                                "停止 ／ 入力確認" if self.mode == 6 else
