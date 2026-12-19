@@ -1,30 +1,46 @@
 """4WS MainのUDPデバッグとDualSenseの入力確認を行うデスクトップ画面。"""
 
 import argparse
-from collections import deque
 import math
-from queue import Empty
 import struct
 import sys
 import threading
 import time
+from collections import deque
+from queue import Empty
 
 from PySide6.QtCore import QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout,
-    QGroupBox, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit,
-    QProgressBar, QPushButton, QScrollArea, QSlider, QSpinBox, QTabWidget,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSlider,
+    QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
 )
 
 from cm4.bridge.packet_codec import PAD_POLAR_BIT, build_packet, encode_two_byte
-from host.apps.robot_feedback_viewer import PlotWidget
+from host.apps.main_motion_plot import MotionPlot
 from host.lib.atlas_motion import CORNERS, PROFILES, encode_motion
 from host.lib.feedback.receiver import multicast_endpoint
 from host.lib.main_dualsense import DualSense, Intent, PadControl
 from host.lib.main_network import Link, neutral_command
-from host.lib.main_network_log import SessionLog
+from host.lib.main_network_log import SessionLog, diagnostic_fields
 
 
 def row(*widgets):
@@ -311,13 +327,21 @@ class Console(QWidget):
             label.setStyleSheet("font: bold 20px 'Consolas'; color:#174572")
             self.metrics.append(label)
         grid = QGridLayout()
-        for i, title in enumerate(("受信レート [Hz]", "往復時間 [ms]", "電圧 [V]", "CRC エラー")):
+        for i, title in enumerate(("受信レート [Hz]", "往復時間 [ms]", "バッテリー [V]", "CRC エラー")):
             grid.addWidget(QLabel(title), 0, i)
             grid.addWidget(self.metrics[i], 1, i)
         layout.addLayout(grid)
-        self.plot = PlotWidget("駆動モーター回転数 [rps]", tuple(f"G{i}" for i in range(4)), 200)
-        self.plot.setMinimumHeight(138)
-        layout.addWidget(self.plot)
+        self.power = QLabel()
+        self.steer_temps = QLabel()
+        layout.addWidget(self.power)
+        layout.addWidget(self.steer_temps)
+        self.views = QTabWidget()
+        layout.addWidget(self.views)
+        self.plot = MotionPlot()
+        self.views.addTab(self.plot, "走行グラフ  5秒")
+        panel = QWidget()
+        self.views.addTab(panel, "車輪・センサー")
+        sensors = QVBoxLayout(panel)
         self.table = QTableWidget(4, 6)
         self.table.setHorizontalHeaderLabels(["車輪", "回転 [rps]", "電流 [A]", "操舵角 [°]", "駆動 [°C]", "操舵 [°C]"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
@@ -330,7 +354,27 @@ class Console(QWidget):
                 item = QTableWidgetItem(f"G{i}" if not j else "—")
                 item.setTextAlignment(Qt.AlignCenter)
                 self.table.setItem(i, j, item)
-        layout.addWidget(self.table)
+        sensors.addWidget(self.table)
+        self.sensors = QLabel()
+        self.sensors.setWordWrap(True)
+        sensors.addWidget(self.sensors)
+        panel = QWidget()
+        self.views.addTab(panel, "制御診断")
+        control = QVBoxLayout(panel)
+        self.diagnostic = QTableWidget(4, 6)
+        self.diagnostic.setHorizontalHeaderLabels(["軸", "目標 rpm", "目標 °", "FF mA", "PID mA", "可動範囲 °"])
+        self.diagnostic.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.diagnostic.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeToContents)
+        self.diagnostic.verticalHeader().hide()
+        self.diagnostic.setEditTriggers(QTableWidget.NoEditTriggers)
+        for i in range(4):
+            for j in range(6):
+                item = QTableWidgetItem(f"G{i}" if not j else "—")
+                item.setTextAlignment(Qt.AlignCenter)
+                self.diagnostic.setItem(i, j, item)
+        control.addWidget(self.diagnostic)
+        self.ages = QLabel()
+        control.addWidget(self.ages)
         self.detail = QLabel()
         layout.addWidget(self.detail)
         return self.group
@@ -349,7 +393,7 @@ class Console(QWidget):
         line = row(self.sticks[0], self.axes[0], self.sticks[1], self.axes[1])
         line.addLayout(triggers)
         layout.addLayout(line)
-        self.keys = [QLabel(name) for name in "× ○ □ △ Create PS Options L3 R3 L1 R1 ↑ ↓ ← →".split()]
+        self.keys = [QLabel(name) for name in ["×", "○", "□", "△", "Create", "PS", "Options", "L3", "R3", "L1", "R1", "↑", "↓", "←", "→"]]
         for key in self.keys:
             key.setAlignment(Qt.AlignCenter)
         layout.addLayout(row(*self.keys))
@@ -473,7 +517,7 @@ class Console(QWidget):
             self.link = self.worker = None
         self.last_tx = self.counter = 0
         self.show_status({})
-        self.plot.clear()
+        self.plot.set_samples(())
 
     def mode_changed(self):
         self.stop()
@@ -489,6 +533,24 @@ class Console(QWidget):
         self.heading = 0
         self.operation.setText("停止中")
 
+    def show_diagnostics(self, data):
+        diag, bounds = data.get("diag"), data.get("bounds")
+        fields = diagnostic_fields(diag) if diag else [None]*22
+        for i in range(4):
+            limits = "—"
+            if bounds and bounds[6] & (1 << i):
+                lo, hi = struct.unpack_from("<hh", bounds, 8+4*i)
+                if -32768 < lo < hi:
+                    limits = f"{math.degrees(lo/1000):.1f} ～ {math.degrees(hi/1000):.1f}"
+            for j, value in enumerate((display(fields[18+i], 0), display(fields[2+i]),
+                                       display(fields[6+i], 0), display(fields[10+i], 0), limits), 1):
+                self.diagnostic.item(i, j).setText(value)
+        ages = ["—" if v in (None, 65535) else str(v) for v in fields[14:18]]
+        self.ages.setText(f"診断周期  {diag[4] if diag else '—'}　　FF倍率  {display(fields[0], 2)}　加速度採用率  {display(fields[1], 2)}\n"
+                          f"受信経過 [ms]　　 ID 0 ／ ID 1\n"
+                          f"校正通知　　　　 {ages[0]} ／ {ages[1]}\n"
+                          f"高速操舵帰還　　 {ages[2]} ／ {ages[3]}")
+
     def show_status(self, data):
         fb = data.get("feedback")
         ready = bool(fb) and fb["machine_type"] == "4ws"
@@ -503,17 +565,34 @@ class Console(QWidget):
         else:
             self.state.setText("feedback 待ち" if self.link else "自動接続待ち")
         for label, text in zip(self.metrics, (data.get("hz","—"), display(data.get("rtt")),
-                                             display(fb["battery"] if fb else None), data.get("errors","—"))):
+                                             display(fb["battery"] if fb else None, 2), data.get("errors","—"))):
             label.setText(str(text))
+        self.plot.set_samples(data.get("samples", ()))
+        self.show_diagnostics(data)
+        self.table.horizontalHeaderItem(2).setText("|指令| [A]" if ready else "電流 [A]")
         for i in range(4):
             for j, digits in enumerate((2,1,1,0,0)):
-                self.table.item(i,j+1).setText(display(fb["wheels"][i][j], digits) if fb else "—")
+                value = fb["wheels"][i][j] if fb else None
+                if ready and j == 1:
+                    value = fb["amps"][i]
+                self.table.item(i,j+1).setText(display(value, digits))
+        if fb:
+            fet, c0, c1 = (display(v, 0) for v in fb["temperatures"])
+            self.power.setText(f"昇圧コンデンサー  {display(fb['capacitor'])} V　　FET  {fet} °C　　コイル 0 / 1  {c0} / {c1} °C")
+            self.steer_temps.setText("ステア [°C]　" + "　　".join(
+                f"G{i}  {display(w[4], 0)}" for i, w in enumerate(fb["wheels"])))
+            tx, ty = fb["target"]
+            self.sensors.setText(
+                f"IMU方位  {display(fb['yaw'])} °　　相対方位  {display(fb['relative'])} °\n"
+                f"制限後目標 [m/s]　X  {display(tx, 2)}　Y  {display(ty, 2)}\n"
+                f"ボール検出  {fb['ball']}　　マウス品質  {display(fb['quality'], 0)}\n"
+                f"電源異常コード  {fb['fault']}　　異常値  {display(fb['fault_value'])}\n"
+                + ("駆動電流は指令の絶対値です。駆動モーター温度は未取得です。" if ready else ""))
+        else:
+            for label in (self.power, self.steer_temps, self.sensors):
+                label.setText("—")
         axes = sum(wheel[2] is not None for wheel in fb["wheels"]) if fb else 0
         self.detail.setText(f"操舵角有効 {axes}/4　Fault {fb['fault']}　TX cycle {fb['cycle']}　PC {data['ip']}" if fb else "—")
-        if fb:
-            speeds = [wheel[0] for wheel in fb["wheels"]]
-            if None not in speeds:
-                self.plot.append(dict(zip(self.plot.labels, speeds)))
         self.summary.setText(f"TX {data.get('tx',0)}　Echo #{fb['echo'] if fb else '—'}　RX {data.get('rx',0)}")
         if data.get("packet") and data["tx"] != self.last_tx:
             packet = data["packet"]

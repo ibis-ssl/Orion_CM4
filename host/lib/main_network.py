@@ -1,18 +1,36 @@
 """4WSデバッグGUIのUDP送信周期、帰還の検証、指令エコーの照合を担当する。"""
 
-from collections import deque
-from queue import Empty, SimpleQueue
 import ipaddress
 import math
 import socket
 import threading
 import time
+from collections import deque
+from queue import Empty, SimpleQueue
 
 from cm4.bridge.packet_codec import (
-    CHECK_COUNTER, CMD_SIZE, CONTROL_MODE, FLAGS, STOP_EMERGENCY_BIT, STEER_INIT_BIT, build_packet,
+    CHECK_COUNTER,
+    CMD_SIZE,
+    CONTROL_MODE,
+    FLAGS,
+    STEER_INIT_BIT,
+    STOP_EMERGENCY_BIT,
+    build_packet,
 )
-from host.lib.feedback.packet import PACKET_SIZE, SYNC0, SYNC1, UDP_4WS_SYNC1, crc8_atm, decode_robot_feedback_packet
-from host.lib.feedback.receiver import multicast_endpoint, open_multicast_socket, resolve_feedback_interface_ip
+from host.lib.feedback.packet import (
+    PACKET_SIZE,
+    SYNC0,
+    SYNC1,
+    UDP_4WS_SYNC1,
+    crc8_atm,
+    decode_robot_feedback_packet,
+)
+from host.lib.feedback.receiver import (
+    multicast_endpoint,
+    open_multicast_socket,
+    resolve_feedback_interface_ip,
+)
+from host.lib.main_motion import MotionHistory
 
 
 def neutral_command(*, calibrate=False):
@@ -38,9 +56,15 @@ def telemetry(packet):
             finite(math.degrees(angle)), None if atlas else packet.temp_motor[index],
             packet.temp_steering_motor[index] or None if atlas else packet.temp_steering_motor[index],
         ])
-    return dict(wheels=wheels, battery=finite(packet.battery_voltage),
-                echo=packet.check_counter, cycle=packet.tx_cycle_count,
-                fault=packet.current_error_id, sync=packet.sync1, machine_type=packet.machine_type)
+    return {"wheels": wheels, "battery": finite(packet.battery_voltage),
+                "echo": packet.check_counter, "cycle": packet.tx_cycle_count,
+                "capacitor": finite(packet.capacitor_boost_voltage),
+                "temperatures": tuple((v or None) if atlas else v for v in (packet.temp_fet, *packet.temp_coil)),
+                "yaw": finite(packet.imu_yaw_deg), "relative": finite(packet.diff_angle_deg),
+                "target": (finite(packet.output_vel_x), finite(packet.output_vel_y)),
+                "amps": packet.motor_current, "ball": packet.ball_detection[0], "quality": finite(packet.mouse_quality),
+                "fault_value": finite(packet.current_error_value),
+                "fault": packet.current_error_id, "sync": packet.sync1, "machine_type": packet.machine_type}
 
 
 DRIVE_STATES = {
@@ -59,6 +83,9 @@ class Link:
         self.rx.setblocking(False)
         self.drive = None
         self.pairs = {}
+        self.motion = MotionHistory()
+        self.extras = {}
+        self.cycles = deque(maxlen=13)
         self.tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             self.tx.bind((self.ip, 0))
@@ -102,6 +129,13 @@ class Link:
             if stamp is not None and now - stamp < .75:
                 self.rtt = (now - stamp) * 1000
                 self.last_ack = now
+        if self.latest and self.latest.sync1 != packet.sync1:
+            self.motion = MotionHistory()
+            self.extras.clear()
+            self.cycles.clear()
+        self.motion.append(packet, now)
+        if packet.sync1 == UDP_4WS_SYNC1:
+            self.cycles.append((packet.tx_cycle_count, echo, now))
         self.latest = packet
         if self.recorder:
             self.recorder.record("rx", now, packet)
@@ -112,10 +146,13 @@ class Link:
             self.pair(packet.tx_cycle_count, packet.check_counter, now, None)
 
     def receive_drive(self, data, source, now):
-        if len(data) == 48:
-            if (self.recorder and source == self.target[0] and data[:2] == bytes([171, 237])
+        if len(data) in (24, 48):
+            diag = len(data) == 48
+            if (source == self.target[0] and data[:2] == bytes([171, 237 if diag else 238])
                     and data[3] == 1 and data[2] == crc8_atm(data[3:])):
-                self.recorder.record("diag", now, bytes(data))
+                self.extras[diag, data[4] % 16] = now, bytes(data)
+                if diag and self.recorder:
+                    self.recorder.record("diag", now, bytes(data))
             return
         if (source != self.target[0] or len(data) != 8 or data[:2] != b"\xab\xec"
                 or data[3:5] != b"\x01\xeb" or data[2] != crc8_atm(data[3:])
@@ -195,16 +232,35 @@ class Link:
         self.context = None
         self.send(neutral_command(), time.monotonic())
 
+    def diagnostics(self, now):
+        # 共通帰還と診断は別ソケットで届く。照合済みの最新周期だけを表示する。
+        def matched(diag, cycle, echo):
+            received, frame = self.extras.get((diag, cycle % 16), (0, None))
+            if frame and now - received < .1 and frame[4] == cycle and frame[5] == echo:
+                return frame
+            return None
+
+        for cycle, echo, stamp in reversed(self.cycles):
+            if now - stamp >= .1:
+                break
+            diag = matched(True, cycle, echo)
+            if diag:
+                return diag, matched(False, cycle, echo)
+        return None, None
+
     def status(self, now):
         while self.times and now - self.times[0] >= 1:
             self.times.popleft()
-        return dict(drive=self.drive_status(now), ip=self.ip, rx=self.received, hz=len(self.times), errors=self.errors,
-                    feedback=telemetry(self.latest) if self.fresh(now) else None,
-                    rtt=self.rtt if now - self.last_ack < 1 else None,
-                    tx=self.sent, packet=self.last_packet, streaming=self.command is not None)
+        diag, bounds = self.diagnostics(now)
+        return {"drive": self.drive_status(now), "ip": self.ip, "rx": self.received, "hz": len(self.times), "errors": self.errors,
+                    "samples": tuple(self.motion.samples) if self.fresh(now) else (),
+                    "diag": diag, "bounds": bounds,
+                    "feedback": telemetry(self.latest) if self.fresh(now) else None,
+                    "rtt": self.rtt if now - self.last_ack < 1 else None,
+                    "tx": self.sent, "packet": self.last_packet, "streaming": self.command is not None}
 
     def request(self, action, body=b"", rate=50, context=None):
-        self.requests.put((time.monotonic(), dict(action=action, body=body, rate=rate, context=context)))
+        self.requests.put((time.monotonic(), {"action": action, "body": body, "rate": rate, "context": context}))
 
     def run(self):
         # GUIの描画が止まっても更新期限を判定できるよう、通信は専用スレッドで行う。

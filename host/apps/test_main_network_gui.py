@@ -1,18 +1,19 @@
 """ネットワークGUIの送信境界、指令照合と欠損した操舵角を検証する。"""
 
 import csv
+import math
 import os
-from pathlib import Path
 import struct
 import tempfile
 import threading
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
+from host.lib.feedback.packet import calc_feedback_crc8, crc8_atm
+from host.lib.main_dualsense import Sample
 from host.lib.main_network import Link, neutral_command
 from host.lib.main_network_log import SessionLog
-from host.lib.main_dualsense import Sample
-from host.lib.feedback.packet import calc_feedback_crc8, crc8_atm
 
 
 def feedback(counter):
@@ -29,6 +30,59 @@ class NetworkGuiTest(unittest.TestCase):
         with patch("host.lib.main_network.open_multicast_socket"), patch("socket.socket"):
             self.link = Link(0, 12345, "127.0.0.1")
         self.robot = "192.168.20.100"
+
+    def test_motion_and_gaps(self):
+        from host.lib.main_motion import M_PER_REV, POSITIONS, wheel_motion
+        # 左旋回だけなら、車輪位置の非対称分を補正した機体中心の並進は0。
+        speeds = [math.hypot(x, y) / M_PER_REV for x, y in POSITIONS]
+        angles = [-math.atan2(x, -y) for x, y in POSITIONS]
+        for value, expected in zip(wheel_motion(speeds, angles), (0, 0, 1)):
+            self.assertAlmostEqual(value, expected)
+        data = feedback(1)
+        struct.pack_into(">4H", data, 100, *([32767]*4))
+        struct.pack_into("<ff", data, 64, 0, 2)
+        for i in range(9):
+            data[4] = (250+i) % 256
+            struct.pack_into("<4f", data, 72, *([(1+.008*i)/M_PER_REV]*4))
+            data[2] = calc_feedback_crc8(data)
+            self.link.receive(data, self.robot, 1+i*.008)
+        rows = self.link.status(1.07)["samples"]
+        self.assertEqual(len(rows), 9)
+        self.assertAlmostEqual(rows[-1][1][0], 1.064, places=5)
+        self.assertEqual(rows[-1][1][1], 2)
+        self.assertAlmostEqual(rows[-1][2][1], 1, places=4)
+        for cycle in (4, 5):
+            data[4] = cycle
+            if cycle == 5:
+                data[100:102] = bytes([255, 255])
+            data[2] = calc_feedback_crc8(data)
+            self.link.receive(data, self.robot, 1.1)
+        rows = self.link.status(1.1)["samples"]
+        self.assertTrue(math.isnan(rows[-2][2][0]))
+        self.assertTrue(math.isnan(rows[-1][1][0]))
+        self.assertTrue(math.isnan(rows[-1][3][0]))
+        self.assertEqual(rows[-1][3][1], 0)
+        self.assertFalse(self.link.status(2)["samples"])
+
+    def test_diagnostics_and_power(self):
+        data = feedback(7)
+        data[29:32] = bytes([24, 23, 21])
+        struct.pack_into("<f", data, 32, 15.25)
+        data[2] = calc_feedback_crc8(data)
+        self.link.receive(data, self.robot, 1)
+        for size, tag, echo in ((48, 237, 6), (24, 238, 7), (48, 237, 7)):
+            frame = bytearray(size)
+            frame[:6] = bytes([171, tag, 0, 1, 0, echo])
+            frame[2] = crc8_atm(frame[3:])
+            self.link.receive_drive(frame, self.robot, 1.01)
+            if echo == 6:
+                self.assertIsNone(self.link.status(1.01)["diag"])
+        status = self.link.status(1.02)
+        self.assertEqual(status["feedback"]["temperatures"], (24, 23, 21))
+        self.assertEqual(status["feedback"]["capacitor"], 15.25)
+        self.assertEqual(len(status["diag"]), 48)
+        self.assertEqual(len(status["bounds"]), 24)
+        self.assertIsNone(self.link.status(1.11)["diag"])
 
     def test_csv_full_rate_and_pairing(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -112,7 +166,7 @@ class NetworkGuiTest(unittest.TestCase):
 
     def test_gui_session_auto_save(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from host.apps.main_network_gui import QApplication, Console
+        from host.apps.main_network_gui import Console, QApplication
         app = QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory() as folder, patch("host.apps.main_network_gui.DualSense"), \
                 patch("host.lib.main_network.open_multicast_socket") as multicast, patch("socket.socket") as udp:
@@ -123,6 +177,20 @@ class NetworkGuiTest(unittest.TestCase):
             window.timer.stop()
             try:
                 window.pause.setChecked(True)
+                frame = feedback(1)
+                frame[29:32] = bytes([24, 25, 26])
+                frame[108:112] = bytes([27, 28, 29, 30])
+                frame[56] = 12
+                frame[2] = calc_feedback_crc8(frame)
+                self.link.receive(frame, self.robot, 1)
+                window.show_status(self.link.status(1))
+                self.assertIn("24 °C", window.power.text())
+                self.assertIn("G3  30", window.steer_temps.text())
+                self.assertEqual(window.table.item(0, 2).text(), "1.2")
+                self.assertEqual(len(window.plot.samples), 1)
+                window.show_status(self.link.status(2))
+                self.assertFalse(window.plot.samples)
+                self.assertEqual(window.power.text(), "—")
                 self.assertTrue(window.agile.isChecked())
                 self.assertTrue(window.tabs.tabText(0).startswith("5 A1"))
                 window.fresh = True
@@ -232,7 +300,7 @@ class NetworkGuiTest(unittest.TestCase):
         self.link.receive(frame, self.robot, 10)
         cmd = bytearray(64)
         cmd[22:24] = bytes([16, 3])
-        self.link.update(dict(action="start", rate=50, body=cmd), 10)
+        self.link.update({"action": "start", "rate": 50, "body": cmd}, 10)
         self.assertEqual(self.link.command[22:24], bytes([8, 3]))
 
     def test_echo_and_stop(self):
@@ -240,7 +308,7 @@ class NetworkGuiTest(unittest.TestCase):
         cmd = bytearray(64)
         cmd[23] = 5
         cmd[10:12] = bytes([3, 4])
-        message = dict(action="start", rate=50, body=cmd)
+        message = {"action": "start", "rate": 50, "body": cmd}
         self.link.update(message, 10)
         self.link.send(self.link.command, 10)
         self.link.receive(feedback(0), self.robot, 10.02)
@@ -258,7 +326,7 @@ class NetworkGuiTest(unittest.TestCase):
 
     def test_calibration_hold(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from host.apps.main_network_gui import QApplication, Console
+        from host.apps.main_network_gui import Console, QApplication
         app = QApplication.instance() or QApplication([])
         with patch("host.apps.main_network_gui.DualSense") as device:
             device.return_value.name = "DualSense"
@@ -314,7 +382,7 @@ class NetworkGuiTest(unittest.TestCase):
     def test_no_feedback_only_stops(self):
         cmd = bytearray(64)
         cmd[22:24] = bytes([16, 3])
-        self.link.update(dict(action="start", rate=50, body=cmd), 10)
+        self.link.update({"action": "start", "rate": 50, "body": cmd}, 10)
         self.assertEqual(self.link.command[22:24], bytes([8, 3]))
 
     def test_manual_is_local_only(self):
@@ -322,5 +390,5 @@ class NetworkGuiTest(unittest.TestCase):
         cmd = bytearray(64)
         cmd[23] = 6
         with self.assertRaises(ValueError):
-            self.link.update(dict(action="start", rate=50, body=cmd), 10)
+            self.link.update({"action": "start", "rate": 50, "body": cmd}, 10)
         self.link.tx.sendto.assert_not_called()
