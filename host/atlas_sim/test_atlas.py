@@ -2,12 +2,14 @@
 
 import csv
 import json
+import math
 import subprocess
 import unittest
 from io import StringIO
 from pathlib import Path
 
 from host.lib.atlas_motion import route_profile
+
 from .accuracy import Accuracy
 from .contact import DT, G, X, Y, loads
 from .identify import RPM
@@ -199,6 +201,50 @@ class AtlasTest(unittest.TestCase):
             p.frame = p.frame[:-1] + bytes([p.frame[-1] ^ 1])
             with self.assertRaises(RuntimeError):
                 command(plan, p.ms, 1, 0.8, 0, p)
+
+    @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
+    def test_fast_arc(self):
+        plan = strategy(LIB)
+        with subprocess.Popen(plant_args(FW), stdin=-1, stdout=-1, text=True) as proc:
+            rows = run(
+                proc, plan, PARAMS, 1, 1, 1.0, "fast_arc", csv.writer(StringIO())
+            )
+        self.assertEqual(proc.returncode, 0)
+        self.assertLess(rows[0]["arrival_s"], 1.9)
+        self.assertLess(rows[0]["path_rms_mm"], 100)
+        self.assertTrue(all(r["min_load_N"] > 0 and r["arrival_s"] for r in rows))
+
+    @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
+    def test_continuous_turn_at_steering_limits(self):
+        plan = strategy(LIB)
+        for acceleration in (5, 8):
+            for rate in (-6, -4, 4, 6):
+                with (
+                    self.subTest(acceleration=acceleration, rate=rate),
+                    subprocess.Popen(
+                        plant_args(FW), stdin=-1, stdout=-1, text=True
+                    ) as proc,
+                ):
+                    p = Plant(PARAMS, 1, 1)
+                    exchange(proc, p, command(plan, 0, 1, 0, 0, p, True))
+                    minimum = math.inf
+                    for tick in range(1400):
+                        packet = ""
+                        if tick % 10 == 0:
+                            packet = command(
+                                plan,
+                                tick * 2 + 20,
+                                1,
+                                3,
+                                math.remainder(rate * tick * DT, math.tau),
+                                p,
+                                acceleration=acceleration,
+                            )
+                        p.step(tick, exchange(proc, p, packet))
+                        minimum = min(minimum, *p.normal)
+                        self.assertGreater(p.margin, 0)
+                    self.assertGreater(minimum, 0)
+                    self.assertGreater(p.distance, 1)
 
     @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
     def test_course(self):

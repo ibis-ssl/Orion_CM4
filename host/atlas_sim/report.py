@@ -64,6 +64,7 @@ span{{margin-right:18px;font-weight:700}}</style>
     colors = ["#036c78", "#bc750b", "#8047ba", "#db3854", "#2563bc"]
     for name, stages in config["courses"].items():
         title = {
+            "fast_arc": "高速円弧と離脱",
             "arc_exit": "低速円弧と離脱",
             "slalom": "スラローム",
             "intercept": "迎撃と切り返し",

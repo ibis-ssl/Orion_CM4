@@ -69,6 +69,7 @@ def command(
     profile=None,
     distance=None,
     manual=False,
+    acceleration=5.0,
 ):
     p = bytearray(64)
     p[0], p[1], p[22], p[23] = (
@@ -79,7 +80,7 @@ def command(
     )
     for offset, value in [
         (8, 0),
-        (12, 5000),
+        (12, 1000 * acceleration),
         (14, 3000),
         (16, 2000),
         (24, 1000 * speed),

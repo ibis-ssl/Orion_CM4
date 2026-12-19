@@ -21,7 +21,13 @@ def compare(folders):
                 trials[row["course"], row["agility"], row["seed"]].append(row)
         for (course, g, seed), rows in trials.items():
             stages = cfg["courses"][course]
-            conditions = (stages, cfg["params"], cfg["noise"], sorted(cfg["seeds"]))
+            conditions = (
+                stages,
+                cfg.get("acceleration", 5),
+                cfg["params"],
+                cfg["noise"],
+                sorted(cfg["seeds"]),
+            )
             if reference.setdefault(course, conditions) != conditions:
                 raise ValueError(f"条件が異なります {course} {folder}")
             corner = cfg.get("corner_speed") if course == "intercept" else None
@@ -145,6 +151,7 @@ svg{width:49%;font:12px system-ui}circle:hover{stroke:#000;stroke-width:3}tr:tar
     for name, title in (
         ("slalom", "スラローム全体"),
         ("arc_exit", "270°の円弧区間"),
+        ("fast_arc", "高速円弧区間"),
         ("intercept", "迎撃点通過後の切り返し"),
     ):
         rows = [r for r in results if r["course"] == name]

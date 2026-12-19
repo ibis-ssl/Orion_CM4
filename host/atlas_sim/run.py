@@ -16,9 +16,9 @@ from .report import report
 
 
 # 各区間は（通過点列、目標速度、終点で停止するか）。単位はm、m/s。
-def arc():
+def arc(radius=0.35):
     return [
-        (0.35 * math.sin(j * math.pi / 16), 0.35 * (1 - math.cos(j * math.pi / 16)))
+        (radius * math.sin(j * math.pi / 16), radius * (1 - math.cos(j * math.pi / 16)))
         for j in range(1, 25)
     ]
 
@@ -36,11 +36,23 @@ COURSES = {
             True,
         )
     ],
+    "fast_arc": [(arc(0.55), 2.0, False), ([(-0.55, -1.8)], 2.5, True)],
     "arc_exit": [(arc(), 0.8, False), ([(-0.35, -1.8)], 2.5, True)],
 }
 
 
-def run(proc, plan, params, seed, noise, agility, name, trace, corner_speed=None):
+def run(
+    proc,
+    plan,
+    params,
+    seed,
+    noise,
+    agility,
+    name,
+    trace,
+    corner_speed=None,
+    acceleration=5.0,
+):
     policy = agility if isinstance(agility, str) else None
     if policy:
         agility = 1.0
@@ -49,7 +61,9 @@ def run(proc, plan, params, seed, noise, agility, name, trace, corner_speed=None
     tick = 0
     rows = []
     for stage, (points, goal, stop) in enumerate(COURSES[name], 1):
-        accuracy = Accuracy(COURSES[name], stage, name == "arc_exit" and stage == 1)
+        accuracy = Accuracy(
+            COURSES[name], stage, name in ("arc_exit", "fast_arc") and stage == 1
+        )
         profile = policy
         if policy == "route":
             stages = COURSES[name]
@@ -71,6 +85,11 @@ def run(proc, plan, params, seed, noise, agility, name, trace, corner_speed=None
         while tick - start < 6000:
             if tick % 10 == 0:
                 # 20 msごとに位置をフィードバックし、通過点を順番に追う。
+                if name == "fast_arc" and stage == 1:
+                    phase = math.atan2(p.x, 0.55 - p.y)
+                    if phase < -math.pi / 2:
+                        phase += math.tau
+                    index = min(len(points) - 1, max(index, int(phase * 16 / math.pi)))
                 while index + 1 < len(points) and math.dist(
                     points[index], (p.x, p.y)
                 ) < (0.105 if name == "arc_exit" else 0.23):
@@ -78,6 +97,14 @@ def run(proc, plan, params, seed, noise, agility, name, trace, corner_speed=None
                 gx, gy = points[index]
                 gap = math.hypot(gx - p.x, gy - p.y)
                 direction = math.atan2(gy - p.y, gx - p.x)
+                if name == "fast_arc" and stage == 1:
+                    # 円の接線に半径誤差の補正を加え、通過点の切替で指令角が跳ぶのを避ける。
+                    radius = -points[-1][0]
+                    error = math.hypot(p.x, radius - p.y) - radius
+                    direction = math.remainder(
+                        math.atan2(p.x, radius - p.y) + math.atan2(error, 0.22),
+                        math.tau,
+                    )
                 speed = goal
                 # 迎撃点に到達する前から減速し、通過後も次の目標へ連続して指令する。
                 if name == "intercept" and stage == 1 and corner_speed is not None:
@@ -104,6 +131,7 @@ def run(proc, plan, params, seed, noise, agility, name, trace, corner_speed=None
                     p,
                     profile=profile,
                     distance=gap_to_turn,
+                    acceleration=acceleration,
                 )
                 speed = p.sent_speed
             else:
@@ -144,6 +172,9 @@ def run(proc, plan, params, seed, noise, agility, name, trace, corner_speed=None
                 on_target = (tick - start - 49) * DT
             remaining = math.dist(points[-1], (p.x, p.y))
             arrived = index == len(points) - 1 and remaining <= 0.08
+            if name == "fast_arc" and stage == 1:
+                # 270度の終端法線を横切るまで。外側を通っても次周に入らない。
+                arrived = p.x < -0.25 and p.y <= 0.55 and index == len(points) - 1
             settled = settled + 1 if arrived and math.hypot(p.vx, p.vy) <= 0.10 else 0
             done = settled >= 50 if stop else arrived
             if p.rock.tipped:
@@ -237,7 +268,13 @@ def main():
     parser.add_argument("--seeds", type=int, nargs="+", default=[1])
     parser.add_argument("--noise", type=float, default=1.0)
     parser.add_argument("--agility", type=float, nargs="+", default=[0.6, 0.8, 1.0])
-    parser.add_argument("--courses", choices=COURSES, nargs="+", default=list(COURSES))
+    parser.add_argument(
+        "--courses",
+        choices=COURSES,
+        nargs="+",
+        default=["intercept", "slalom", "arc_exit"],
+    )
+    parser.add_argument("--acceleration", type=float, default=5.0)
     parser.add_argument(
         "--corner-speed", type=float, help="迎撃点の通過速度指令の上限 [m/s]"
     )
@@ -248,6 +285,8 @@ def main():
         help="固定機動性の代わりにRadxaの移動設定を比較",
     )
     args = parser.parse_args()
+    if not 0 < args.acceleration <= 20:
+        parser.error("accelerationは0超20以下で指定してください")
     if args.profiles and args.corner_speed is not None:
         parser.error("移動設定と通過速度の二重指定はできません")
     if args.corner_speed is not None and not 0 <= args.corner_speed <= 3:
@@ -276,6 +315,7 @@ def main():
         "seeds": args.seeds,
         "noise": args.noise,
         "corner_speed": args.corner_speed,
+        "acceleration": args.acceleration,
         "agility": args.agility,
         "courses": {k: COURSES[k] for k in args.courses},
     }
@@ -358,6 +398,7 @@ def main():
                         name,
                         w,
                         args.corner_speed,
+                        args.acceleration,
                     )
                 if proc.returncode:
                     raise RuntimeError(f"Main終了コード {proc.returncode}")
