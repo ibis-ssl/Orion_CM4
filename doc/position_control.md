@@ -78,3 +78,18 @@ range 付きの 2 バイトのフィールドはゼロ埋めすると `-32.767` 
 停止理由（`StopEmergency`、`CommandStale`、`FeedbackStale`、`VisionUnavailable`、`VisionStale`、`InvalidCommand`）とその順序、止まり方は [停止判定](../specs/common/safety_stop.md#cm4-の安全停止mode-4-の位置制御経路) にまとめている。判定は `position_controller` の中にあるので、実機と `cm4_sim` は必ず同じ判定を通る。
 
 「位置制御が効いていない」ように見えたときは、まず `VisionStale` を疑う。`elapsed_time_ms_since_last_vision` は無線が劣化すると最初に成立する条件である。
+
+## 経路追従
+
+mode 4 で `PATH_VALID=1` の指令を受けたとき、`--path-follow` を付けて起動していれば、CM4 が経路から `position_controller` への入力（目標位置、`terminal_velocity(_xy)`、`linear_velocity_limit`）を決める。**既定は無効**で、仕様どおり `cm4_sim` と実機で確かめるまでは受けた指令のサブゴールを使う。制御則（`computePositionControl`）は変えない。
+
+- 計算は `cm4/control/path_follower.{h,cpp}`（transport 非依存。実機と `cm4_sim` が同じ翻訳単位をリンクする）。経路のバイト列の読み出しは `cm4/bridge/path_packet.h`。
+- 呼び出し順は、`computePathFollow()` → 入力の差し替え → `computePositionControl()` → `notifyPathFollowControlResult()`。停止点の通過判定に直前の制御結果（`AtTarget`）を使うため。
+- 手順は[仕様](../specs/proposals/motion_control_packets.md#経路追従の候補)の 1〜5 に従う。仕様の曖昧な点は次のように実装している。
+  - 頂点 1 の進入方向は、機体から頂点 1 までの距離が 0.15 m 以上のときに更新した向きを保持する（頂点 0 の位置雑音で `φ_1` が揺れない）。
+  - `L_i` は、頂点 `i` に隣り合う区間のうち区間 1 以降の短いほう（区間 0 は除く。後続区間は常に区間 1 以降）。
+  - 停止点（途中の頂点で許容誤差 0）の通過判定は、直前の周期が `AtTarget` で実測速度（位置差分、50 ms 窓）が 0.05 m/s 未満、または停止点の 5 cm 以内に 0.5 s 留まったとき。
+  - 保持（区間・向き・通過済みの停止点）は、経路を使わなかった期間が制御ループ基準で 30 ms を超えたとき、または世代番号が変わったときに消す。
+- 検査に通らない経路（頂点数、座標、区間 1 以降の 5 cm 未満、`PATH_END_SPEED`、折れ線から 0.5 m 超）は使わず、サブゴールへ戻して診断の `path_rejected` を立てる。
+- 診断パケットは、経路を使っている間 `path_active`（`corner_limited` は角の上限が速度上限を下げているとき）、`target_x/y` と `target_speed` は差し替えた目標点と通過速度、`path_remaining` は射影した点から終点までの経路に沿った長さになる。
+- 単体テスト `cm4/control/test_path_follower.cpp` は、合成経路と加速度制限・無駄時間つきのロボットモデルの閉ループで、仕様の合格条件（内側切り込み ≤ δ、停止点を飛ばさない、区間が後戻りしない）を判定する。

@@ -65,6 +65,9 @@ build_binaries() {
   # オブジェクトも 1 つにする (3 回コンパイルしても同じ物ができるだけ)。
   local control_obj="${BIN_DIR}/position_controller.o"
   g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" -c "${CONTROL_DIR}/position_controller.cpp" -o "${control_obj}"
+  # 経路追従も同じ理由で 1 つのオブジェクトにまとめ、実機・sim・単体テストが共有する。
+  local path_obj="${BIN_DIR}/path_follower.o"
+  g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" -c "${CONTROL_DIR}/path_follower.cpp" -o "${path_obj}"
 
   # 以下は互いに独立なので並列に投げる。CM4 (4 コア) でもホストでも効く。
   local pids=()
@@ -72,7 +75,7 @@ build_binaries() {
   if [[ "$TARGETS" != bridge ]]; then
     # シミュレータ用の CM4 相当プロセス。
     # boost に依存しないのでホスト PC (x86_64) でもそのままビルドできる。
-    g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" "${BRIDGE_DIR}/cm4_sim.cpp" "${control_obj}" -o "${BIN_DIR}/cm4_sim.out" &
+    g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" "${BRIDGE_DIR}/cm4_sim.cpp" "${control_obj}" "${path_obj}" -o "${BIN_DIR}/cm4_sim.out" &
     pids+=($!)
   fi
   if [[ "$TARGETS" != sim ]]; then
@@ -80,7 +83,7 @@ build_binaries() {
     # ビルド自体はホストでも通る)
     g++ "${CXXFLAGS[@]}" "${BRIDGE_DIR}/forward_robot_feedback.cpp" -o "${BIN_DIR}/robot_feedback.out" &
     pids+=($!)
-    g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" "${BRIDGE_DIR}/forward_ai_cmd_v2.cpp" "${control_obj}" -o "${BIN_DIR}/ai_cmd_v2.out" &
+    g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" "${BRIDGE_DIR}/forward_ai_cmd_v2.cpp" "${control_obj}" "${path_obj}" -o "${BIN_DIR}/ai_cmd_v2.out" &
     pids+=($!)
 
   fi
@@ -93,6 +96,10 @@ build_binaries() {
     pids+=($!)
 
     g++ "${CXXFLAGS[@]}" "${BRIDGE_DIR}/test_atlas_strategy.cpp" -o "${BIN_DIR}/test_atlas_strategy.out" &
+    pids+=($!)
+
+    # 経路追従の単体テスト（合成経路と積分器モデルの閉ループで仕様の合格条件を判定する）。
+    g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" -I"${BRIDGE_DIR}" "${CONTROL_DIR}/test_path_follower.cpp" "${control_obj}" "${path_obj}" -o "${BIN_DIR}/test_path_follower.out" &
     pids+=($!)
 
     # 位置制御ライブラリの単体テスト。
@@ -127,6 +134,9 @@ run_tests() {
 
   log "位置制御ライブラリの単体テストを実行します"
   "${BIN_DIR}/test_position_controller.out"
+
+  log "経路追従の単体テストを実行します"
+  "${BIN_DIR}/test_path_follower.out"
 
   # Python 側のオフセット表 (packet_codec.py) が C++ の正本とずれていないこと。
   # robot_packet_layout_test.out --dump-offsets の出力と突き合わせる。
