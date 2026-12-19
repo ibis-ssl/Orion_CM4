@@ -8,6 +8,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from host.lib.atlas_motion import CORNERS, PROFILES, route_profile
+
 from .accuracy import Accuracy
 from .loop import DT, ROOT, Plant, build, command, exchange, plant_args, strategy
 from .report import report
@@ -39,12 +41,23 @@ COURSES = {
 
 
 def run(proc, plan, params, seed, noise, agility, name, trace, corner_speed=None):
+    policy = agility if isinstance(agility, str) else None
+    if policy:
+        agility = 1.0
     p = Plant(params, seed, noise)
     exchange(proc, p, command(plan, 0, agility, 0, 0, p, True))
     tick = 0
     rows = []
     for stage, (points, goal, stop) in enumerate(COURSES[name], 1):
         accuracy = Accuracy(COURSES[name], stage, name == "arc_exit" and stage == 1)
+        profile = policy
+        if policy == "route":
+            stages = COURSES[name]
+            origin = (0, 0) if stage == 1 else stages[stage - 2][0][-1]
+            following = (
+                stages[stage][0][0] if stage < len(stages) and not stop else None
+            )
+            profile = route_profile(origin, points, following)
         start = tick
         index = held = settled = precise = 0
         reach = on_target = None
@@ -77,7 +90,22 @@ def run(proc, plan, params, seed, noise, agility, name, trace, corner_speed=None
                         if gap > 0.025
                         else 0.0
                     )
-                packet = command(plan, tick * 2 + 20, agility, speed, direction, p)
+                gap_to_turn = (
+                    gap
+                    if profile in CORNERS and not stop and index == len(points) - 1
+                    else None
+                )
+                packet = command(
+                    plan,
+                    tick * 2 + 20,
+                    agility,
+                    speed,
+                    direction,
+                    p,
+                    profile=profile,
+                    distance=gap_to_turn,
+                )
+                speed = p.sent_speed
             else:
                 packet = ""
             out = exchange(proc, p, packet)
@@ -151,6 +179,8 @@ def run(proc, plan, params, seed, noise, agility, name, trace, corner_speed=None
                         p.saturated,
                         p.limited,
                         *errors,
+                        p.sent_agility,
+                        profile,
                     ]
                 )
             if done or p.rock.tipped:
@@ -160,7 +190,8 @@ def run(proc, plan, params, seed, noise, agility, name, trace, corner_speed=None
                 "course": name,
                 "seed": seed,
                 "mode": 3 if agility is None else 5,
-                "agility": agility,
+                "agility": policy or agility,
+                "profile": profile,
                 "stage": stage,
                 "stop": stop,
                 "goal_mps": goal,
@@ -210,11 +241,21 @@ def main():
     parser.add_argument(
         "--corner-speed", type=float, help="迎撃点の通過速度指令の上限 [m/s]"
     )
+    parser.add_argument(
+        "--profiles",
+        nargs="+",
+        choices=["route", *PROFILES],
+        help="固定機動性の代わりにRadxaの移動設定を比較",
+    )
     args = parser.parse_args()
+    if args.profiles and args.corner_speed is not None:
+        parser.error("移動設定と通過速度の二重指定はできません")
     if args.corner_speed is not None and not 0 <= args.corner_speed <= 3:
         parser.error("corner-speedは0～3で指定してください")
     if not 0 <= args.noise <= 5 or any(not 0 <= g <= 1 for g in args.agility):
         parser.error("noiseは0～5、agilityは0～1で指定してください")
+    if args.profiles:
+        args.agility = args.profiles
     args.out.mkdir(parents=True, exist_ok=True)
     lib = (
         ROOT
@@ -303,6 +344,8 @@ def main():
                             "path_mm",
                             "direction_abs_deg",
                             "vector_error_mps",
+                            "sent_agility",
+                            "profile",
                         ]
                     )
                     rows = run(

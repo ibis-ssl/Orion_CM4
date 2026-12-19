@@ -267,6 +267,30 @@ class ForwardAiCmdV2Test(unittest.TestCase):
         time.sleep(.1)
         self.assertEqual(bridge.frames()[-1][FLAGS], 8)
 
+    def test_atlas_motion_conversion(self):
+        bridge = self.start(12830, extra_args=["--machine", "atlas"])
+        cmd = bytearray(build_command(1, 5, flags=0x20))
+        struct.pack_into(">H", cmd, 12, 37767)
+        struct.pack_into(">HH2sBB4HBH", cmd, 24, 35767, 32767, b"A2", 0, 153, *([32767]*4), 1, 150)
+        cmd[45:49] = bytes([2, 0, 80, 0])
+        fb = bytearray(build_feedback(0, 0))
+        fb[1] = 0xeb
+        struct.pack_into(">4H", fb, 100, *([32767]*4))
+        fb[2] = feedback_crc8(fb)
+        bounds = bytearray(struct.pack("<8B8h", 171, 238, 0, 1, fb[4], fb[3], 15, 0, *([-8300,8300]*4)))
+        bounds[2] = frame_crc8(bounds)
+        for data in (fb, bounds):
+            bridge.tx.sendto(data, ("127.0.0.1", bridge.feedback_port))
+        bridge.send_command(cmd)
+        time.sleep(.1)
+        frame = bridge.frames()[-1]
+        self.assertEqual(bytes(frame[24:32]), struct.pack(">HH2sBB", 33267, 32767, b"A1", 255, 153))
+        self.assertEqual(bytes(frame[45:49]), bytes(4))
+        cmd[1] = 2
+        bridge.send_command(cmd)
+        time.sleep(.1)
+        self.assertEqual(bridge.frames()[-1][FLAGS], 8)
+
     def test_atlas_unwind_and_stop(self):
         # 実機と別ポートの疑似UARTで、速度ゼロを保ったときだけ巻き戻す。
         bridge = self.start(12780, extra_args=["--machine", "atlas"])

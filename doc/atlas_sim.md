@@ -17,6 +17,14 @@ uv run python -m unittest host.atlas_sim.test_atlas
 uv run python -m host.atlas_sim.run --courses arc_exit --agility 0.6 0.8 1 --noise 0 --out runtime/atlas_sim/noise0
 ```
 
+移動設定の短時間試験では、ビルド済みの環境で対象コースと設定だけを指定する。
+
+```powershell
+uv run python -m host.atlas_sim.run --courses intercept --profiles route --out runtime/atlas_sim/quick
+```
+
+`--profiles` には `route auto fast fast_corner precise_corner arc precise` を複数指定できる。固定の機動性に代わり、[Radxaの移動設定](bridge.md#atlasの移動設定)で比較される。`route` では通過点から区間ごとに設定が選ばれる。45°以上の左右交互の折れは連続精密移動、緩い連続旋回は円弧追従、停止せず次の区間で45°以上曲がる場合は高速切り返し、その他は高速移動になる。切り返しでは終点までの残距離が送られる。手動の `auto` は速度と方向の履歴だけを使う。集計CSVの `agility` は指定名、`profile` は区間の設定名、時系列の `sent_agility` と `cmd_speed` はMainへ送る値を示す。
+
 Mode 3と指定した各機動性のMode 5が比較される。既定の機動性は0.6、0.8、1.0で、外乱倍率は1、乱数シードは1。倍率0でランダム成分だけが除かれる。同じシードでは各試行に同じ乱数列が使われる。出力先の既定値は `runtime/atlas_sim`。同じファイル名の結果は上書きされる。
 
 - `report.html` に最初のシードの軌跡・速さと各区間の中央値・達成数が表示される。

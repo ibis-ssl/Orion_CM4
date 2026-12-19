@@ -15,7 +15,7 @@ from host.lib.feedback.packet import UDP_4WS_SYNC1
 
 
 PAD = "left_x left_y right_x right_y r1 l1 cross triangle options up down left right".split()
-COMMAND = "tx_s counter mode flags target_heading_deg speed_m_s direction_rad agility yaw_priority strategy".split()
+COMMAND = "tx_s counter mode flags target_heading_deg speed_m_s direction_rad agility yaw_priority motion_profile corner_distance_m manual_distance strategy".split()
 TX = COMMAND + "gui_mode focused pad_connected".split() + PAD + ["l2", "r2", "packet_hex"]
 DIAG = (["ff_gate", "accel_ratio"]
         + [f"{key}_{i}" for key in ("steer_target_deg", "ff_ma", "pid_applied_ma") for i in range(4)]
@@ -37,13 +37,17 @@ def diagnostic_fields(data):
 def command_fields(now, packet):
     body = packet[1:]
     mode, flags = body[CONTROL_MODE], body[FLAGS]
-    agile = mode == 5 and body[28:30] == b"A1" and flags & (1 << PAD_POLAR_BIT)
+    agile = mode == 5 and body[28:30] in (b"A1", b"A2") and flags & (1 << PAD_POLAR_BIT)
+    motion = agile and body[29] == ord("2")
+    distance = int.from_bytes(body[46:48], "big")
     polar = (mode == 3 or agile) and flags & (1 << PAD_POLAR_BIT)
     return [now, packet[0], mode, flags,
             decode_two_byte(body, 8, 180) if polar else None,
             decode_two_byte(body, 24, 32.767) if polar else None,
             decode_two_byte(body, 26, 32.767) if polar else None,
-            body[30]/255 if agile else None, body[31]/255 if agile else None, body[40] if agile else None]
+            body[30]/255 if agile and not motion else None, body[31]/255 if agile else None,
+            body[45] if motion else None, distance/1000 if motion and distance != 65535 else None,
+            body[48] if motion else None, body[40] if agile else None]
 
 
 def finite(value):

@@ -1,12 +1,14 @@
 // Atlasの相対方位・実舵角・軸回転数から、次の操舵候補の基準角を決める。
 #pragma once
 #include "robot_feedback_packet.h"
+#include "atlas_motion.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 
 struct AtlasStrategy {
+  AtlasMotion motion;
   long long stamp = -1;
   float angle[4]{}, rps[4]{}, yaw = 0;
   bool valid = false, ranged = false, winding = false;
@@ -21,6 +23,7 @@ struct AtlasStrategy {
   bool was_slow = false;
 
   void reset() {
+    motion = AtlasMotion{};
     winding = false;
     quiet = planned_at = counter = -1;
     turn = 0;
@@ -59,6 +62,12 @@ struct AtlasStrategy {
 
   bool plan(uint8_t *p, long long now) {
     p[44] = 0;
+    if (p[28]=='A' && p[29]=='2') {
+      if (!(p[22]&8) && (!valid || now-stamp>40 || !ranged || now-range_stamp>40)) {
+        reset(); return false;
+      }
+      if (!motion.apply(p,now,stamp,angle,rps)) { reset(); return false; }
+    } else motion = AtlasMotion{};
     if (p[28]!='A' || p[29]!='1' || p[40]>3 || raw(p+41)>500) { reset(); return false; }
     if (p[22]&8) { reset(); return true; }
     if (!valid || now-stamp>40 || (p[40]==1 && (!ranged || now-range_stamp>40))) {

@@ -12,7 +12,7 @@ import time
 from PySide6.QtCore import QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDoubleSpinBox, QGridLayout,
+    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout,
     QGroupBox, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit,
     QProgressBar, QPushButton, QScrollArea, QSlider, QSpinBox, QTabWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from cm4.bridge.packet_codec import PAD_POLAR_BIT, build_packet, encode_two_byte
 from host.apps.robot_feedback_viewer import PlotWidget
+from host.lib.atlas_motion import CORNERS, PROFILES, encode_motion
 from host.lib.feedback.receiver import multicast_endpoint
 from host.lib.main_dualsense import DualSense, Intent, PadControl
 from host.lib.main_network import Link, neutral_command
@@ -272,16 +273,34 @@ class Console(QWidget):
             limits.addWidget(self.field(key, .01 if key == "limit" else .1, high, default, 2), 1, i)
         common.addLayout(limits)
         self.agile = QCheckBox("極座標にMode5を使用")
-        self.agile.toggled.connect(
-            lambda enabled: self.tabs.setTabText(0, "5 A1  極座標速度" if enabled else "3  極座標速度"))
+        self.profile = QComboBox()
+        self.profile.addItem("直接指定（A1）", None)
+        for key, (_, label) in PROFILES.items():
+            self.profile.addItem(label, key)
         self.agile.setChecked(True)
         common.addLayout(row(self.agile, "機動性", self.field("agility", 0, 1, 1.0, 2),
                              "方位優先度", self.field("yaw_priority", 0, 1, .6, 2)))
+        common.addLayout(row("移動設定", self.profile, "切り返し距離",
+                             self.field("corner_distance", .1, 65.53, 2.7, 2, " m")))
+        self.profile.currentIndexChanged.connect(self.update_profile)
+        self.agile.toggled.connect(self.update_profile)
+        self.update_profile()
         self.stop_button = QPushButton("■  停止   × / Esc")
         self.stop_button.setObjectName("stop")
         self.stop_button.clicked.connect(self.stop)
         layout.addWidget(self.stop_button)
         return group
+
+    def update_profile(self):
+        active = self.agile.isChecked()
+        profile = self.profile.currentData()
+        unlocked = not self.intent.enabled
+        self.agile.setEnabled(unlocked)
+        self.profile.setEnabled(active and unlocked)
+        self.inputs["corner_distance"].setEnabled(active and unlocked and profile in CORNERS)
+        self.inputs["agility"].setEnabled(active and not profile)
+        tag = ("5 A2" if profile else "5 A1") if active else "3"
+        self.tabs.setTabText(0, tag + "  極座標速度")
 
     def feedback_panel(self):
         self.group = QGroupBox()
@@ -375,6 +394,11 @@ class Console(QWidget):
                 data[28:32] = b"A1" + bytes(round(255*self.read(k)) for k in ("agility", "yaw_priority"))
                 struct.pack_into(">4HBH", data, 32, *([32767]*4), 1, 150)
                 data[43] = 20
+                profile = self.profile.currentData()
+                if profile:
+                    manual = profile in CORNERS
+                    encode_motion(data, profile, self.read("corner_distance") if manual else None,
+                                  manual=manual)
         else:
             for i in range(4):
                 velocity = self.read(f"v{i}") if self.intent.enabled else 0
@@ -396,6 +420,10 @@ class Console(QWidget):
         args = {3: [(25,"速度 / 方向"), (29,"予約"), (33,"目標 / 終端速度"), (39,"予約")],
                 5: [(25+4*i, f"G{i} 速度 / 操舵") for i in range(4)] + [(41,"予約")],
                 6: [(25,"vx / vy / ω"), (31,"座標 / 予約"), (33,"目標"), (39,"上限 / 加速 / FF"), (44,"予約")]}
+        if packet[24] == 5 and packet[23] & (1 << PAD_POLAR_BIT):
+            args[5] = [(25,"要求速度 / 方向"), (29,"形式 / 機動性 / 方位優先度"),
+                       (33,"候補角"), (41,"方式 / 反転 / 先読み / 巻き戻し"),
+                       (46,"移動設定 / 距離 / 手動"), (50,"予約")]
         caption = "送信済み" if sent else "プレビュー"
         if packet[24] == 6:
             caption = "手動入力・PC 内のみ"
@@ -524,6 +552,7 @@ class Console(QWidget):
         ready = focused and self.fresh and self.link is not None
         self.intent = self.controller.update(sample, can_drive=ready or (focused and self.mode == 6),
                                              can_calibrate=ready, now=now)
+        self.update_profile()
         if self.calibrating != self.intent.calibrate:
             self.calibrating = self.intent.calibrate
             self.write("PAD    操舵校正要求を送信中" if self.calibrating else "PAD    操舵校正要求を解除")

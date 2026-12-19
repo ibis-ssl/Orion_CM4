@@ -63,4 +63,22 @@ int main() {
   assert(update(1480) && angle(0)<6000);
   p[22]=40;
   assert(update(1500) && s.turn==0 && s.planned_at<0);
+  p[22]=32;
+  word(p+12,37767);
+  word(p+26,32767);
+  auto request=[&](int profile) {
+    word(p+24,35767);
+    p[29]='2'; p[45]=profile; word(p+46,80);
+  };
+  request(2);
+  assert(update(1520) && s.raw(p+24)==33267 && p[30]==255 && p[29]=='1');
+  assert(!p[45] && !p[46] && !p[47] && !p[48]);
+  request(2);
+  assert(s.plan(p,1522) && s.raw(p+24)==33267);
+  request(4);
+  assert(update(1540) && s.raw(p+24)==34467 && p[30]==158);
+  request(7);
+  assert(!update(1560));
+  request(3);
+  assert(!s.plan(p,1601));
 }

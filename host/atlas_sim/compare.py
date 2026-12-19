@@ -7,6 +7,8 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import median
 
+from host.lib.atlas_motion import PROFILES
+
 
 def compare(folders):
     groups = defaultdict(dict)
@@ -23,7 +25,11 @@ def compare(folders):
             if reference.setdefault(course, conditions) != conditions:
                 raise ValueError(f"条件が異なります {course} {folder}")
             corner = cfg.get("corner_speed") if course == "intercept" else None
-            key = course, float(g) if g else None, corner
+            key = (
+                course,
+                (g if g in PROFILES or g == "route" else float(g)) if g else None,
+                corner,
+            )
             if seed in groups[key]:
                 if rows != groups[key][seed]:
                     raise ValueError(f"同じ設定で異なる結果があります {folder} {key}")
@@ -177,7 +183,7 @@ svg{width:49%;font:12px system-ui}circle:hover{stroke:#000;stroke-width:3}tr:tar
             rows,
             key=lambda r: (
                 r["corner_speed"] or 0,
-                r["agility"] if r["agility"] is not None else -1,
+                str(r["agility"] or ""),
             ),
         ):
             warn = r["support_exceeded_ms_count"] or r["complete"] < r["trials"]

@@ -11,6 +11,8 @@ import sys
 from collections import deque
 from pathlib import Path
 
+from host.lib.atlas_motion import encode_motion
+
 from .contact import DT, Body
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,7 +57,19 @@ def strategy(lib):
     return plan
 
 
-def command(plan, ms, agility, speed, direction, plant, stop=False):
+def command(
+    plan,
+    ms,
+    agility,
+    speed,
+    direction,
+    plant,
+    stop=False,
+    *,
+    profile=None,
+    distance=None,
+    manual=False,
+):
     p = bytearray(64)
     p[0], p[1], p[22], p[23] = (
         254,
@@ -75,6 +89,8 @@ def command(plan, ms, agility, speed, direction, plant, stop=False):
     if agility is not None:
         p[28:32] = bytes([65, 49, round(255 * agility), 153])
         p[40:44] = bytes([1, 0, 150, 20])
+        if profile:
+            encode_motion(p, profile, distance, manual=manual)
         if not plan(
             (ct.c_uint8 * 64).from_buffer(p),
             ms,
@@ -82,6 +98,8 @@ def command(plan, ms, agility, speed, direction, plant, stop=False):
             plant.received,
         ):
             raise RuntimeError("Radxaの候補選択に失敗しました")
+    plant.sent_speed = (int.from_bytes(p[24:26], "big") - 32767) * 0.001
+    plant.sent_agility = p[30] / 255 if agility is not None else None
     return p.hex()
 
 

@@ -132,6 +132,14 @@ class NetworkGuiTest(unittest.TestCase):
                     self.assertEqual(body[28:32], b"A1" + bytes([255, 153]))
                     self.assertEqual(body[40:43], bytes([1, 0, 150]))
                     self.assertTrue(body[22] & 8)
+                    window.profile.setCurrentIndex(window.profile.findData("fast_corner"))
+                    body = window.command()
+                    self.assertTrue(body[22] & 8)
+                    self.assertEqual(body[28:30], b"A2")
+                    self.assertEqual(body[45:49], bytes([2, 10, 140, 1]))
+                    from host.lib.main_network_log import command_fields
+                    self.assertEqual(command_fields(0, bytes([0])+body)[-4:], [2, 2.7, 1, 1])
+                    window.profile.setCurrentIndex(0)
                 window.agile.setChecked(False)
                 self.assertTrue(window.tabs.tabText(0).startswith("3 "))
                 with patch.object(window, "isActiveWindow", return_value=True):

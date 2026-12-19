@@ -7,6 +7,7 @@ import unittest
 from io import StringIO
 from pathlib import Path
 
+from host.lib.atlas_motion import route_profile
 from .accuracy import Accuracy
 from .contact import DT, G, X, Y, loads
 from .identify import RPM
@@ -21,6 +22,68 @@ if not LIB.exists():
 
 
 class AtlasTest(unittest.TestCase):
+    def test_profile_selection(self):
+        self.assertEqual(route_profile((0, 0), [(1, 0)]), "fast")
+        self.assertEqual(route_profile((0, 0), [(1, 0)], (1, 1)), "fast_corner")
+        self.assertEqual(route_profile((0, 0), COURSES["arc_exit"][0][0]), "arc")
+        self.assertEqual(route_profile((0, 0), COURSES["slalom"][0][0]), "precise")
+
+    @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
+    def test_manual_corner(self):
+        plan = strategy(LIB)
+        for profile, limit in [("fast_corner", 0.5), ("precise_corner", 0.75)]:
+            p = Plant(PARAMS, 1, 0.0)
+            with subprocess.Popen(
+                plant_args(FW), stdin=-1, stdout=-1, text=True
+            ) as proc:
+                exchange(
+                    proc,
+                    p,
+                    command(
+                        plan,
+                        0,
+                        1,
+                        0,
+                        0,
+                        p,
+                        True,
+                        profile=profile,
+                        distance=1.0,
+                        manual=True,
+                    ),
+                )
+                for tick in range(650):
+                    packet = ""
+                    if tick % 10 == 0:
+                        packet = command(
+                            plan,
+                            20 + tick * 2,
+                            1,
+                            2.0,
+                            0,
+                            p,
+                            profile=profile,
+                            distance=1.0,
+                            manual=True,
+                        )
+                        body = bytes.fromhex(packet)
+                        self.assertEqual(body[28:30], b"A1")
+                        self.assertEqual(body[45:49], bytes(4))
+                    p.step(tick, exchange(proc, p, packet))
+                self.assertAlmostEqual(p.sent_speed, limit)
+                command(
+                    plan,
+                    1320,
+                    1,
+                    2.0,
+                    1.57,
+                    p,
+                    profile=profile,
+                    distance=1.0,
+                    manual=True,
+                )
+                self.assertAlmostEqual(p.sent_speed, 2.0)
+
     def test_reference_geometry(self):
         path = Accuracy(COURSES["intercept"], 2)
         self.assertAlmostEqual(path.distance(2.35, 1.375), 0)
