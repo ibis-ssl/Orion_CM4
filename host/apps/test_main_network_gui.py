@@ -8,10 +8,16 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from host.lib.feedback.packet import calc_feedback_crc8, crc8_atm
-from host.lib.main_dualsense import Sample
+from host.lib.main_dualsense import (
+    DualSense,
+    PadControl,
+    Sample,
+    _connection,
+    _is_dualsense,
+)
 from host.lib.main_network import Link, neutral_command
 from host.lib.main_network_log import SessionLog
 
@@ -23,6 +29,53 @@ def feedback(counter):
     data[100:104] = b"\xff\xff\x7f\xff"
     data[2] = calc_feedback_crc8(data)
     return data
+
+
+class DualSenseTest(unittest.TestCase):
+    guid = "030057564c050000e60c000000006800"
+
+    def test_wireless_identity(self):
+        self.assertTrue(_is_dualsense("Wireless Controller", self.guid))
+        self.assertFalse(_is_dualsense("Wireless Controller", self.guid.replace("e60c", "cc09")))
+        with patch("host.lib.main_dualsense.os.name", "nt"), \
+                patch("host.lib.main_dualsense._windows_path") as path:
+            path.return_value = b"hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002054c_pid&0ce6"
+            self.assertEqual(_connection(0, self.guid), "Bluetooth")
+            path.return_value = b"hid#vid_054c&pid_0ce6&mi_03"
+            self.assertEqual(_connection(0, self.guid), "USB")
+            path.return_value = b""
+            self.assertIsNone(_connection(0, self.guid))
+
+    @patch("host.lib.main_dualsense._connection", return_value="Bluetooth")
+    @patch("host.lib.main_dualsense.time.monotonic")
+    def test_reconnect_requires_release(self, clock, connection):
+        pad = DualSense.__new__(DualSense)
+        pad.device = pad.name = None
+        pad.next_scan = 0
+        pad.pygame, pad.controller = MagicMock(), MagicMock()
+        pad.controller.get_count.return_value = 1
+        device = pad.controller.Controller.return_value
+        device.name = "Wireless Controller"
+        device.as_joystick.return_value.get_guid.return_value = self.guid
+        device.get_axis.return_value = 0
+        control = PadControl()
+
+        def enabled(t, r1):
+            clock.return_value = t
+            device.get_button.side_effect = lambda key: r1 and key == pad.pygame.CONTROLLER_BUTTON_RIGHTSHOULDER
+            return control.update(pad.poll(), can_drive=True, can_calibrate=False, now=t).enabled
+
+        self.assertFalse(enabled(0, False))
+        self.assertIn("Bluetooth", pad.name)
+        self.assertFalse(enabled(.2, False))
+        self.assertTrue(enabled(.3, True))
+        device.attached.return_value = False
+        self.assertFalse(enabled(.4, True))
+        device.attached.return_value = True
+        self.assertFalse(enabled(1, False))
+        self.assertFalse(enabled(1.2, True))
+        self.assertFalse(enabled(1.3, False))
+        self.assertTrue(enabled(1.4, True))
 
 
 class NetworkGuiTest(unittest.TestCase):

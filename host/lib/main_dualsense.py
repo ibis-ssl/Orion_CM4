@@ -1,9 +1,9 @@
 """4WSネットワークGUIのDualSense入力、デッドゾーンと許可操作を扱う。"""
 
-from dataclasses import dataclass
 import math
 import os
 import time
+from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
@@ -92,11 +92,47 @@ class PadControl:
         return Intent(forward * scale, left * scale, yaw * scale, self.enabled, toggle, calibrate)
 
 
+def _is_dualsense(name, guid):
+    # Windowsの「Wireless Controller」は他機種でも使われる。SDL GUIDのVID/PIDを照合する。
+    return ("dualsense" in name.lower() or "ps5" in name.lower()
+            or guid[8:24].lower() in ("4c050000e60c0000", "4c050000f20d0000"))
+
+
+def _windows_path(index):
+    """pygame-ceが公開していないHIDパスを読み込み済みのSDL2から取得する。"""
+    import ctypes
+
+    try:
+        module = ctypes.windll.kernel32.GetModuleHandleW
+        module.restype = ctypes.c_void_p
+        handle = module("SDL2.dll")
+        if handle:
+            path = ctypes.CDLL("SDL2.dll", handle=handle).SDL_JoystickPathForIndex
+            path.restype = ctypes.c_char_p
+            return (path(index) or b"").lower()
+    except (AttributeError, OSError):
+        pass
+    return b""
+
+
+def _connection(index, guid):
+    # WindowsのSDL HIDAPIではBluetoothでもGUID先頭が0300になる。
+    if os.name == "nt":
+        path = _windows_path(index)
+        if b"{00001124-0000-1000-8000-00805f9b34fb}" in path:
+            return "Bluetooth"
+        if b"hid#vid_054c&pid_" in path and b"&mi_" in path:
+            return "USB"
+        return None
+    return {"0500": "Bluetooth", "0300": "USB"}.get(guid[:4])
+
+
 class DualSense:
     """SDLの標準マッピングで物理ボタンとスティックを読み取る。"""
 
     def __init__(self):
         os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
+        os.environ.setdefault("SDL_JOYSTICK_HIDAPI_PS5", "1")
         os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
         import pygame
         from pygame._sdl2 import controller
@@ -125,16 +161,23 @@ class DualSense:
                     if api.is_controller(index):
                         candidate = api.Controller(index)
                         name = candidate.name or ""
-                        if "dualsense" in name.lower() or "ps5" in name.lower():
-                            matches.append(candidate)
+                        guid = candidate.as_joystick().get_guid()
+                        if _is_dualsense(name, guid):
+                            matches.append((candidate, _connection(index, guid)))
                         else:
                             candidate.quit()
                 if len(matches) != 1:
-                    for candidate in matches:
+                    for candidate, _ in matches:
                         candidate.quit()
                     return None
-                self.device = matches[0]
-                self.name = self.device.name
+                self.device, connection = matches[0]
+                self.name = self.device.name or "DualSense"
+                if connection:
+                    self.name += f"（{connection}）"
+                # 接続直後のSDLの初期値（全ボタン解放）でR1操作を許可しない。
+                self.ready_at = time.monotonic() + .1
+            if time.monotonic() < self.ready_at:
+                return None
             device = self.device
             return Sample(device.get_axis(p.CONTROLLER_AXIS_LEFTX), device.get_axis(p.CONTROLLER_AXIS_LEFTY),
                           device.get_axis(p.CONTROLLER_AXIS_RIGHTX), device.get_axis(p.CONTROLLER_AXIS_RIGHTY),

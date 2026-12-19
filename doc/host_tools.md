@@ -82,6 +82,12 @@ GUIの起動ごとに、起動したディレクトリの `runtime/main_network_
 
 ### DualSenseでの操作
 
+DualSenseはPCにUSBまたはBluetoothで接続します。Windowsでの無線接続にはBluetooth ClassicのHIDが使われます。Radxaとのペアリングは不要です。
+
+初回はUSBケーブルを抜き、DualSenseの電源を切ります。クリエイトボタンとPSボタンをライトバーが点滅するまで長押しし、Windowsの「設定」→「Bluetoothとデバイス」→「デバイスの追加」→「Bluetooth」で「DualSense Wireless Controller」または「Wireless Controller」を選びます。[PlayStationの接続手順](https://www.playstation.com/ja-jp/support/hardware/pair-dualsense-controller-bluetooth/)も参照してください。
+
+GUIの入力確認欄には、接続方式を判別できる場合に機器名の末尾に「（Bluetooth）」または「（USB）」が表示されます。接続直後の100 msは入力が無視されます。無線の切断がOSで検出されるまで遅れる場合があります。再接続後は両スティックと十字キーを中立にし、R1を離してから押し直してください。
+
 MainネットワークGUIは[Atlasの駆動状態](../specs/common/drive_status.md)を指令送信状況と分けて表示します。手動準備完了・手動操作中はAI駆動許可を意味しません。通知を照合できない場合や失効時は不明とし、未取得の駆動電流や温度は数値を表示しません。
 
 1. 全輪を浮かせて固定し、SW7を0～2にします。GUIを前面にしてDualSenseを1台接続します。
