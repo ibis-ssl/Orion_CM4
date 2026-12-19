@@ -48,6 +48,9 @@ def start_control():
     serial_port = os.environ.get("ORION_CM4_SERIAL_PORT")
     if serial_port:
         command.extend(["--serial-port", serial_port])
+    # 経路追従は既定で無効。ORION_CM4_PATH_FOLLOW=1 の機体だけ有効にする。
+    if os.environ.get("ORION_CM4_PATH_FOLLOW") == "1":
+        command.append("--path-follow")
     subprocess.Popen(command)
 
     executable_path = os.path.join(bin_dir, "robot_feedback.out")
