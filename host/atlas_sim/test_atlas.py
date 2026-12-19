@@ -3,6 +3,7 @@
 import csv
 import json
 import math
+import struct
 import subprocess
 import unittest
 from io import StringIO
@@ -24,6 +25,71 @@ if not LIB.exists():
 
 
 class AtlasTest(unittest.TestCase):
+    @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
+    def test_front_wheels_at_edge(self):
+        # G0・G3が操舵端、G1・G2は逆回転で同方向へ走る状態から方向を変更する。
+        for sign in (-1, 1):
+            for direction in (2.08, 2.32):
+                with (
+                    self.subTest(sign=sign, direction=direction),
+                    subprocess.Popen(
+                        plant_args(FW), stdin=-1, stdout=-1, text=True
+                    ) as proc,
+                ):
+                    plan = strategy(LIB)
+                    p = Plant(PARAMS, 1, 0)
+                    for i, delay in enumerate(p.delay):
+                        p.angle[i] = sign * (-8.25 if i in (0, 3) else -8.25 + math.pi)
+                        for j in range(len(delay)):
+                            delay[j] = p.angle[i]
+                    exchange(proc, p, command(plan, 0, 1, 0, 0, p, True))
+                    flipped = False
+                    for tick in range(1150):
+                        goal = sign * (1.967 if tick < 300 else direction)
+                        packet = (
+                            command(plan, p.ms, 1, 1.9, goal, p)
+                            if tick % 10 == 0
+                            else ""
+                        )
+                        out = exchange(proc, p, packet)
+                        if not flipped and sign * out[2] > -7000:
+                            self.assertEqual(out[4::3], [0] * 4)
+                            self.assertLessEqual(max(map(abs, p.rpm)), 175)
+                            flipped = True
+                        p.step(tick, out)
+                        self.assertLess(abs(math.degrees(p.yaw)), 6)
+                        self.assertGreater(min(p.normal), 0)
+                    self.assertEqual(flipped, direction == 2.32)
+                    self.assertGreater(min(map(abs, out[4::3])), 6000)
+
+    @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
+    def test_manual_yaw_across_wrap(self):
+        # 右X最大で2.26秒間、2 rad/sで目標を積算し、その後は方位を維持する。
+        for sign in (-1, 1):
+            with (
+                self.subTest(sign=sign),
+                subprocess.Popen(
+                    plant_args(FW), stdin=-1, stdout=-1, text=True
+                ) as proc,
+            ):
+                plan = strategy(LIB)
+                p = Plant(PARAMS, 1, 0)
+                exchange(proc, p, command(plan, 0, 1, 0, 0, p, True))
+                for tick in range(1750):
+                    packet = ""
+                    if tick % 10 == 0:
+                        body = bytearray.fromhex(command(plan, p.ms, 1, 0, 0, p))
+                        target = sign * 2 * min(2.26, tick * DT)
+                        wrapped = math.remainder(target, math.tau)
+                        struct.pack_into(
+                            ">H", body, 8, 32767 + round(wrapped * 32767 / math.pi)
+                        )
+                        packet = body.hex()
+                    p.step(tick, exchange(proc, p, packet))
+                    if tick == 1129:
+                        self.assertGreater(sign * math.degrees(p.yaw), 200)
+                self.assertAlmostEqual(p.yaw, sign * 4.52, delta=math.radians(4))
+
     def test_profile_selection(self):
         self.assertEqual(route_profile((0, 0), [(1, 0)]), "fast")
         self.assertEqual(route_profile((0, 0), [(1, 0)], (1, 1)), "fast_corner")
