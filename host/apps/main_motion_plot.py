@@ -26,6 +26,12 @@ ODOMETRY = (
     ("矛盾度 [m/s]", ("4輪 RMS",), 0.1),
 )
 
+TRACKER = (
+    ("速度 [m/s]", ("Tracker", "Main推定", "指令"), 0.25),
+    ("加速度 [m/s²]", ("Tracker", "Main推定", "指令上限"), 1),
+    ("機体速度 [m/s]", ("Tracker X", "Main X", "Tracker Y", "Main Y"), 0.25),
+)
+
 
 class MotionPlot(QWidget):
     def __init__(self, panels=PANELS):

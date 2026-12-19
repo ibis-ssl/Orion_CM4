@@ -562,3 +562,34 @@ class NetworkGuiTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.link.update({"action": "start", "rate": 50, "body": cmd}, 10)
         self.link.tx.sendto.assert_not_called()
+
+
+class TrackerTabTest(unittest.TestCase):
+    """Trackerが無い・使えない環境でもGUIが従来どおり動くことを確認する。"""
+
+    def console(self, **kwargs):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from host.apps.main_network_gui import Console, QApplication
+        QApplication.instance() or QApplication([])
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        with patch("host.apps.main_network_gui.DualSense"):
+            window = Console(log_dir=folder.name, **kwargs)
+        window.timer.stop()
+        self.addCleanup(window.close)
+        return window
+
+    def test_disabled(self):
+        window = self.console()
+        window.show_status({})
+        self.assertIn("無効", window.tracker_state.text())
+
+    def test_socket_failure(self):
+        config = dict(group="224.5.23.2", port=10010, interface_ip="0.0.0.0", team="blue", robot_id=0)
+        with patch("host.lib.tracker.open_multicast_socket", side_effect=OSError("no route")):
+            window = self.console(tracker=config)
+            window.tracker.thread.join(0.1)
+            window.show_status({})
+            self.assertTrue(window.tracker.status(0).startswith("Tracker 受信エラー") or
+                            window.tracker.status(0) == "Tracker 未受信")
+            window.show_status({"samples": (), "clock": ()})

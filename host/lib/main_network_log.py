@@ -25,6 +25,8 @@ RX = ("rx_s machine_type cycle echo drive_code fault battery_v imu_yaw_deg yaw_r
       + [f"{key}_{i}" for key in ("rpm", "steer_deg", "steer_temp_c") for i in range(4)]
       + "relative_deg ref_vx ref_vy abs_cmd_a0 abs_cmd_a1 abs_cmd_a2 abs_cmd_a3".split()
       + COMMAND + DIAG + "wheel_rms_m_s odom_vx odom_vy odom_w global_vx global_vy pos_x pos_y vision_diff_deg mouse_x mouse_y mouse_dx mouse_dy".split())
+TRACKER = ("rx_s frame_number timestamp team id x y orientation_rad vx vy vel_angular "
+           "visibility ax ay").split()
 
 
 def diagnostic_fields(data):
@@ -102,6 +104,7 @@ class SessionLog:
         diagnostics = {}
         odometry = {}
         previous = None
+        tracker = None  # Trackerを受信した場合だけ開く。受信しない環境ではファイルを作らない。
 
         # 別ポートの駆動状態が先着・遅着するため照合期限まで受信順に保持する。
         def drain(now):
@@ -176,6 +179,20 @@ class SessionLog:
                     p.vision_based_position_y, p.diff_angle_deg, p.mouse_odom_x, p.mouse_odom_y,
                     p.mouse_global_vel_x, p.mouse_global_vel_y)]
                 pending.append((now, row + matched, motion))
+            elif kind == "tracker":
+                sample, team, robot_id = args
+                try:
+                    if tracker is None:
+                        handle = (self.path / "tracker.csv").open("x", newline="", encoding="utf-8-sig")
+                        tracker = handle, csv.writer(handle)
+                        tracker[1].writerow(TRACKER)
+                    tracker[1].writerow([elapsed, sample.frame, sample.stamp, team, robot_id,
+                                         sample.x, sample.y, sample.orientation, sample.vx,
+                                         sample.vy, sample.omega, sample.visibility]
+                                        + [finite(v) for v in (sample.ax, sample.ay)])
+                except OSError:
+                    # Trackerの保存失敗で、帰還・指令の保存を止めない。
+                    pass
             elif kind == "drive":
                 cycle, echo, code = args
                 for _, row, _ in reversed(pending):
@@ -185,5 +202,9 @@ class SessionLog:
             if time.monotonic() - last_flush >= 1:
                 rx.flush()
                 tx.flush()
+                if tracker:
+                    tracker[0].flush()
                 last_flush = time.monotonic()
         drain(math.inf)
+        if tracker:
+            tracker[0].close()

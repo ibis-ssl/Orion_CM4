@@ -36,12 +36,13 @@ from PySide6.QtWidgets import (
 )
 
 from cm4.bridge.packet_codec import PAD_POLAR_BIT, build_packet, encode_two_byte
-from host.apps.main_motion_plot import ODOMETRY, MotionPlot
+from host.apps.main_motion_plot import ODOMETRY, TRACKER, MotionPlot
 from host.lib.atlas_motion import CORNERS, PROFILES, encode_motion
 from host.lib.feedback.receiver import multicast_endpoint
 from host.lib.main_dualsense import DualSense, Intent, PadControl
 from host.lib.main_network import Link, neutral_command
 from host.lib.main_network_log import SessionLog, diagnostic_fields
+from host.lib.tracker import DEFAULT_GROUP, DEFAULT_PORT, TrackerReceiver, compare, metrics
 
 
 def row(*widgets):
@@ -117,10 +118,11 @@ class Pad(QWidget):
 
 
 class Console(QWidget):
-    def __init__(self, machine=0, interface="auto", port=12345, log_dir=None):
+    def __init__(self, machine=0, interface="auto", port=12345, log_dir=None, tracker=None):
+        """trackerはTracker受信の設定(dict)。Noneなら受信せず、Tracker比較タブは未受信表示になる。"""
         super().__init__()
         self.setWindowTitle("4WS Main ・ ネットワークデバッグ")
-        self.link = self.worker = None
+        self.link = self.worker = self.tracker = None
         self.waiting_since = None
         self.machine, self.interface, self.port = machine, interface, port
         self.fresh = self.world = self.calibrating = False
@@ -224,6 +226,11 @@ class Console(QWidget):
         except (ImportError, RuntimeError, OSError) as exc:
             self.write(f"DualSense 初期化失敗  {exc}")
         self.recorder = SessionLog(machine, log_dir)
+        if tracker is not None:
+            self.tracker = TrackerReceiver(recorder=self.recorder, **tracker)
+            self.tracker.start()
+            self.tracker_team.setCurrentText(tracker["team"])
+            self.tracker_id.setValue(tracker["robot_id"])
         self.csv_state = None
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.PreciseTimer)
@@ -360,6 +367,7 @@ class Console(QWidget):
             "矛盾度は各輪から求めた機体中心速度と4輪平均との差のRMS。"
         )
         self.views.addTab(self.odom_plot, "オドメトリ  5秒")
+        self.views.addTab(self.tracker_panel(), "Tracker比較  5秒")
         panel = QWidget()
         self.views.addTab(panel, "車輪・センサー")
         sensors = QVBoxLayout(panel)
@@ -399,6 +407,60 @@ class Console(QWidget):
         self.detail = QLabel()
         layout.addWidget(self.detail)
         return self.group
+
+    def tracker_panel(self):
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        self.tracker_team = QComboBox()
+        self.tracker_team.addItems(["blue", "yellow"])
+        self.tracker_id = spin(0, 15, 0)
+        self.tracker_delay = spin(-500, 500, 0, 0, " ms")
+        for widget in (self.tracker_team, self.tracker_id, self.tracker_delay):
+            widget.setToolTip("Trackerの受信時刻をずらして帰還と合わせる。正の値でTrackerを遅れとして扱う。")
+        layout.addLayout(row("チーム", self.tracker_team, "ID", self.tracker_id,
+                             "Tracker遅延補正", self.tracker_delay, None))
+        self.tracker_plot = MotionPlot(TRACKER)
+        self.tracker_plot.setToolTip(
+            "Trackerの世界座標の速度を機体向きで機体座標へ回して比較。加速度は約50 ms間隔の速度差。"
+            "上限は画面の加速度設定。Trackerが無い場合は線を描かない。")
+        layout.addWidget(self.tracker_plot)
+        self.tracker_state = QLabel("Tracker 未受信")
+        self.tracker_metrics = QLabel("—")
+        layout.addWidget(self.tracker_state)
+        layout.addWidget(self.tracker_metrics)
+        for widget in (self.tracker_team, self.tracker_id):
+            signal = getattr(widget, "currentTextChanged", None) or widget.valueChanged
+            signal.connect(self.tracker_selected)
+        self.tracker_last = 0
+        return panel
+
+    def tracker_selected(self, *_):
+        if self.tracker:
+            self.tracker.select(self.tracker_team.currentText(), self.tracker_id.value())
+
+    def update_tracker(self, data):
+        """Trackerの有無に関わらず例外を出さず、比較グラフと指標を更新する。"""
+        now = time.monotonic()
+        if not self.tracker:
+            self.tracker_state.setText("Tracker 無効")
+            self.tracker_plot.set_samples(())
+            return
+        self.tracker_state.setText(self.tracker.status(now))
+        rows = compare(data.get("samples", ()), data.get("clock", ()), self.tracker.history.snapshot(),
+                       self.tracker_delay.value() / 1000, self.read("accel") if "accel" in self.inputs else math.nan)
+        self.tracker_plot.set_samples(rows or ())
+        if now - self.tracker_last < .25:
+            return
+        self.tracker_last = now
+        m = metrics(rows)
+
+        def show(key, digits, unit, scale=1):
+            return "—" if m[key] is None else f"{m[key]*scale:.{digits}f} {unit}"
+        ratio = "—" if m["accel_ratio"] is None else f"{m['accel_ratio']*100:.0f} %"
+        self.tracker_metrics.setText(
+            f"追従誤差 RMS  {show('tracking_rms', 2, 'm/s')}　　遅れ  {show('lag_ms', 0, 'ms')}　　"
+            f"最大加速度  {show('peak_accel', 2, 'm/s²')}（上限比 {ratio}）　　"
+            f"Tracker−Main速度 RMS  {show('odom_rms', 2, 'm/s')}")
 
     def pad_panel(self):
         panel = QGroupBox("コントローラー入力")
@@ -613,6 +675,7 @@ class Console(QWidget):
             label.setText(str(text))
         self.plot.set_samples(data.get("samples", ()))
         self.odom_plot.set_samples(data.get("odometry", ()))
+        self.update_tracker(data)
         self.show_diagnostics(data)
         self.table.horizontalHeaderItem(2).setText("|指令| [A]" if ready else "電流 [A]")
         for i in range(4):
@@ -755,6 +818,8 @@ class Console(QWidget):
     def closeEvent(self, event):
         self.timer.stop()
         self.disconnect_link()
+        if self.tracker:
+            self.tracker.close()
         self.recorder.close()
         if self.device:
             self.device.close()
@@ -766,12 +831,22 @@ def main():
     parser.add_argument("--machine-no", type=int, choices=range(11), default=0)
     parser.add_argument("--interface-ip", default="auto")
     parser.add_argument("--udp-port", type=int, default=12345)
+    parser.add_argument("--no-tracker", action="store_true", help="SSL Trackerを受信しない")
+    parser.add_argument("--tracker-group", default=DEFAULT_GROUP)
+    parser.add_argument("--tracker-port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--tracker-interface-ip", default="0.0.0.0")
+    parser.add_argument("--tracker-team", choices=("blue", "yellow"), default="blue")
+    parser.add_argument("--tracker-id", type=int, help="対象ロボットID（既定は機体ID）")
     parser.add_argument("--log-dir", help="CSV保存先の親フォルダー（既定 runtime/main_network_gui）")
     args = parser.parse_args()
     if not 1 <= args.udp_port <= 65535:
         parser.error("UDP ポートは1～65535で指定してください")
     app = QApplication(sys.argv[:1])
-    window = Console(args.machine_no, args.interface_ip, args.udp_port, args.log_dir)
+    tracker = None if args.no_tracker else dict(
+        group=args.tracker_group, port=args.tracker_port, interface_ip=args.tracker_interface_ip,
+        team=args.tracker_team,
+        robot_id=args.machine_no if args.tracker_id is None else args.tracker_id)
+    window = Console(args.machine_no, args.interface_ip, args.udp_port, args.log_dir, tracker)
     window.show()
     sys.exit(app.exec())
 

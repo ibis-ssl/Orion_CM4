@@ -298,6 +298,7 @@ class Link:
                     break
         return {"drive": self.drive_status(now), "ip": self.ip, "rx": self.received, "hz": len(self.times), "errors": self.errors,
                     "samples": tuple(self.motion.samples) if self.fresh(now) else (),
+                    "clock": tuple(self.motion.clock) if self.fresh(now) else (),
                     "odometry": tuple(self.motion.odometry) if self.fresh(now) else (),
                     "diag": diag, "bounds": bounds,
                     "feedback": fb,

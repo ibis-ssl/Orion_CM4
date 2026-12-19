@@ -34,6 +34,8 @@ class MotionHistory:
         self.tick = 0
         self.window = deque(maxlen=WINDOW + 1)
         self.samples = deque(maxlen=626)
+        # samplesと同じ長さで、各サンプルの(tick, 受信monotonic)を保持する。
+        self.clock = deque(maxlen=626)
         self.odometry = deque(maxlen=626)
         self.recent = deque(maxlen=16)
 
@@ -56,6 +58,7 @@ class MotionHistory:
             delta = (cycle - previous) % 256
             if now - stamp >= 0.5:
                 self.samples.clear()
+                self.clock.clear()
                 self.odometry.clear()
                 self.recent.clear()
                 self.window.clear()
@@ -71,6 +74,7 @@ class MotionHistory:
             self.samples.append(
                 (self.tick, (math.nan,) * 4, (math.nan,) * 3, (math.nan,) * 4, rps)
             )
+            self.clock.append((self.tick, now))
             return
         self.recent.append((cycle, p.check_counter, now))
         self.odometry.append((
@@ -99,6 +103,7 @@ class MotionHistory:
                 ay = (vy + s * old_x - c * old_y) / (WINDOW * PERIOD)
                 accel = math.hypot(ax, ay)
         target = math.hypot(p.output_vel_x, p.output_vel_y)
+        self.clock.append((self.tick, now))
         self.samples.append(
             (
                 self.tick,
