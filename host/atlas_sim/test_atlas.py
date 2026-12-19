@@ -16,7 +16,7 @@ from host.lib.main_dualsense import PadControl, Sample
 from .accuracy import Accuracy
 from .contact import DT, G, X, Y, loads
 from .identify import RPM
-from .loop import ROOT, Plant, command, exchange, plant_args, strategy
+from .loop import LIMITS, ROOT, Plant, command, exchange, plant_args, strategy
 from .run import COURSES, run
 
 PARAMS = json.loads(Path(__file__).with_name("atlas0.json").read_text())
@@ -30,8 +30,11 @@ class AtlasTest(unittest.TestCase):
     @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
     def test_front_wheels_at_edge(self):
         # G0・G3が操舵端、G1・G2は逆回転で同方向へ走る状態から方向を変更する。
+        edge = min(LIMITS[0], LIMITS[3]) / 1000
+        initial = edge - .065
         for sign in (-1, 1):
-            for direction in (2.08, 2.32):
+            for excess in (.048, .288):
+                direction = edge - math.tau + excess
                 with (
                     self.subTest(sign=sign, direction=direction),
                     subprocess.Popen(
@@ -41,19 +44,21 @@ class AtlasTest(unittest.TestCase):
                     plan = strategy(LIB)
                     p = Plant(PARAMS, 1, 0)
                     for i, delay in enumerate(p.delay):
-                        p.angle[i] = sign * (-8.25 if i in (0, 3) else -8.25 + math.pi)
+                        p.angle[i] = sign * (-initial if i in (0, 3) else -initial + math.pi)
                         for j in range(len(delay)):
                             delay[j] = p.angle[i]
                     exchange(proc, p, command(plan, 0, 1, 0, 0, p, True))
                     flipped = False
                     for tick in range(1150):
-                        goal = sign * (1.967 if tick < 300 else direction)
+                        goal = sign * (initial - math.tau if tick < 300 else direction)
                         packet = (
                             command(plan, p.ms, 1, 1.9, goal, p)
                             if tick % 10 == 0
                             else ""
                         )
                         out = exchange(proc, p, packet)
+                        for target, limit in zip(out[2::3], LIMITS):
+                            self.assertLessEqual(abs(target), limit)
                         if not flipped and sign * out[2] > -7000:
                             self.assertEqual(out[4::3], [0] * 4)
                             self.assertLessEqual(max(map(abs, p.rpm)), 175)
@@ -61,7 +66,7 @@ class AtlasTest(unittest.TestCase):
                         p.step(tick, out)
                         self.assertLess(abs(math.degrees(p.yaw)), 6)
                         self.assertGreater(min(p.normal), 0)
-                    self.assertEqual(flipped, direction == 2.32)
+                    self.assertEqual(flipped, excess > math.radians(5))
                     self.assertGreater(min(map(abs, out[4::3])), 6000)
 
     @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")

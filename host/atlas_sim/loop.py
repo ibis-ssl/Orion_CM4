@@ -16,8 +16,8 @@ from host.lib.atlas_motion import encode_motion
 from .contact import DT, Body
 
 ROOT = Path(__file__).resolve().parents[2]
-# 0番機の校正端から30度内側の指令上限（mrad）
-LIMITS = (8328, 8340, 8341, 8315)
+# 0番機の校正端から50度内側の指令上限の近似値（追加の20度を350 mradに切り上げ）
+LIMITS = (7978, 7990, 7991, 7965)
 
 
 def plant_args(exe):
