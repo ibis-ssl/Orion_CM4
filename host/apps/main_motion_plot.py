@@ -18,10 +18,20 @@ PANELS = (
 )
 
 
+ODOMETRY = (
+    ("速度 [m/s]", ("機体X", "機体Y", "世界X", "世界Y"), 0.25),
+    ("角速度 [rad/s]", ("反時計回り＋",), 0.5),
+    ("推定位置 [m]", ("世界X", "世界Y"), 0.1),
+    ("マウス [m]", ("累積X", "累積Y"), 0.1),
+    ("矛盾度 [m/s]", ("4輪 RMS",), 0.1),
+)
+
+
 class MotionPlot(QWidget):
-    def __init__(self):
+    def __init__(self, panels=PANELS):
         super().__init__()
-        self.setMinimumSize(520, 340)
+        self.panels = panels
+        self.setMinimumSize(520, max(340, 66 * len(panels) + 20))
         self.samples = ()
         self.setToolTip(
             "Xは前、Yは左が正。速度・加速度は4輪から推定。実舵角は時計回りが正。"
@@ -38,10 +48,10 @@ class MotionPlot(QWidget):
         font = painter.font()
         font.setPixelSize(12)
         painter.setFont(font)
-        height = (self.height() - 20) // 4
+        height = (self.height() - 20) // len(self.panels)
         width = self.width() - 64
         latest = self.samples[-1][0] if self.samples else 0
-        for index, (title, labels, floor) in enumerate(PANELS, 1):
+        for index, (title, labels, floor) in enumerate(self.panels, 1):
             y = (index - 1) * height
             rect = QRect(48, y + 21, width, height - 26)
             painter.setPen(QColor("#223b52"))
@@ -70,12 +80,12 @@ class MotionPlot(QWidget):
             if peak is None:
                 painter.drawText(rect, Qt.AlignCenter, "有効な帰還を待っています")
             for i, label in enumerate(labels):
-                color = QColor(COLORS[i + 1 if index == 2 and i else i])
+                color = QColor(COLORS[i + 1 if self.panels is PANELS and index == 2 and i else i])
                 value = self.samples[-1][index][i] if self.samples else math.nan
                 caption = f"{value:.2f}" if math.isfinite(value) else "—"
                 painter.setPen(color)
                 painter.drawText(
-                    102 + i * ((self.width() - 102) // len(labels)),
+                    112 + i * ((self.width() - 112) // len(labels)),
                     y + 14,
                     f"{label}  {caption}",
                 )

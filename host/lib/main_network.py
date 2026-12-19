@@ -156,6 +156,9 @@ class Link:
         self.motion.append(packet, now)
         if packet.sync1 == UDP_4WS_SYNC1:
             self.cycles.append((packet.tx_cycle_count, echo, now))
+            at, odom = self.extras.get(("odom", packet.tx_cycle_count % 16), (0, None))
+            if odom and now - at < .1 and odom[4:6] == bytes((packet.tx_cycle_count, echo)):
+                self.motion.residual(odom, now)
         self.latest = packet
         if self.recorder:
             self.recorder.record("rx", now, packet)
@@ -170,6 +173,7 @@ class Link:
             if (source == self.target[0] and data[:2] == b"\xab\xf0" and data[3] == 1
                     and data[2] == crc8_atm(data[3:])):
                 self.extras["odom", data[4] % 16] = now, bytes(data)
+                self.motion.residual(data, now)
                 if self.recorder:
                     self.recorder.record("odom", now, bytes(data))
             return
@@ -294,6 +298,7 @@ class Link:
                     break
         return {"drive": self.drive_status(now), "ip": self.ip, "rx": self.received, "hz": len(self.times), "errors": self.errors,
                     "samples": tuple(self.motion.samples) if self.fresh(now) else (),
+                    "odometry": tuple(self.motion.odometry) if self.fresh(now) else (),
                     "diag": diag, "bounds": bounds,
                     "feedback": fb,
                     "rtt": self.rtt if now - self.last_ack < 1 else None,

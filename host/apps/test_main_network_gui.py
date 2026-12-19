@@ -139,6 +139,38 @@ class NetworkGuiTest(unittest.TestCase):
         ):
             Link(0, 12345, "127.0.0.1")
 
+    def test_odometry_plot_pairing(self):
+        data = feedback(7)
+        struct.pack_into("<ff", data, 36, -.25, .5)
+        struct.pack_into("<fff", data, 88, 1, -2, 3)
+        struct.pack_into("<ffff", data, 112, 4, 5, -6, 7)
+
+        def common(cycle, now):
+            data[4] = cycle
+            data[2] = calc_feedback_crc8(data)
+            self.link.receive(data, self.robot, now)
+
+        def diagnostic(cycle, rms, now, echo=7):
+            msg = bytearray(struct.pack("<4B2BHf", 171, 240, 0, 1, cycle, echo, rms, 0))
+            msg[2] = crc8_atm(msg[3:])
+            self.link.receive_drive(msg, self.robot, now)
+
+        common(255, 1)
+        diagnostic(0, 125, 1.005)
+        common(0, 1.008)
+        diagnostic(255, 500, 1.009)
+        diagnostic(0, 0, 1.010, echo=8)
+        common(2, 1.024)
+        diagnostic(2, 65535, 1.025)
+        rows = self.link.status(1.03)["odometry"]
+        self.assertEqual(rows[0], (0, (1, -2, -6, 7), (3,), (4, 5), (-.25, .5), (.5,)))
+        self.assertEqual(rows[1][-1], (.125,))
+        self.assertEqual(rows[2][0], 3)
+        self.assertTrue(math.isnan(rows[2][-1][0]))
+        diagnostic(2, 50, 1.13)
+        self.assertTrue(math.isnan(self.link.motion.odometry[-1][-1][0]))
+        self.assertFalse(self.link.status(2)["odometry"])
+
     def test_motion_and_gaps(self):
         from host.lib.main_motion import M_PER_REV, POSITIONS, wheel_motion
         # 左旋回だけなら、車輪位置の非対称分を補正した機体中心の並進は0。
@@ -300,8 +332,12 @@ class NetworkGuiTest(unittest.TestCase):
                 self.assertIn("G3  30", window.steer_temps.text())
                 self.assertEqual(window.table.item(0, 2).text(), "1.2")
                 self.assertEqual(len(window.plot.samples), 1)
+                window.views.setCurrentWidget(window.odom_plot)
+                self.assertEqual(len(window.odom_plot.samples), 1)
+                self.assertFalse(window.odom_plot.grab().isNull())
                 window.show_status(self.link.status(2))
                 self.assertFalse(window.plot.samples)
+                self.assertFalse(window.odom_plot.samples)
                 self.assertEqual(window.power.text(), "—")
                 self.assertTrue(window.agile.isChecked())
                 self.assertTrue(window.tabs.tabText(0).startswith("5 A1"))

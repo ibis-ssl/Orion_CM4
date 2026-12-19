@@ -34,6 +34,20 @@ class MotionHistory:
         self.tick = 0
         self.window = deque(maxlen=WINDOW + 1)
         self.samples = deque(maxlen=626)
+        self.odometry = deque(maxlen=626)
+        self.recent = deque(maxlen=16)
+
+    def residual(self, frame, now):
+        # 診断が共通帰還より遅く届いた場合も、同じ周期の点だけを差し替える。
+        for offset, (cycle, echo, stamp) in enumerate(reversed(self.recent), 1):
+            if now - stamp >= .1:
+                break
+            if (cycle, echo) == (frame[4], frame[5]):
+                mm_s = int.from_bytes(frame[6:8], "little")
+                rms = math.nan if mm_s == 65535 else mm_s * .001
+                self.odometry[-offset] = (*self.odometry[-offset][:-1], (rms,))
+                break
+
 
     def append(self, p, now):
         cycle = p.tx_cycle_count
@@ -42,6 +56,8 @@ class MotionHistory:
             delta = (cycle - previous) % 256
             if now - stamp >= 0.5:
                 self.samples.clear()
+                self.odometry.clear()
+                self.recent.clear()
                 self.window.clear()
             elif not 0 < delta < 128:
                 return
@@ -56,6 +72,16 @@ class MotionHistory:
                 (self.tick, (math.nan,) * 4, (math.nan,) * 3, (math.nan,) * 4, rps)
             )
             return
+        self.recent.append((cycle, p.check_counter, now))
+        self.odometry.append((
+            self.tick,
+            (p.local_odom_speed_mvf_x, p.local_odom_speed_mvf_y,
+             p.global_odom_speed_x, p.global_odom_speed_y),
+            (p.local_odom_speed_mvf_w,),
+            (p.vision_based_position_x, p.vision_based_position_y),
+            (p.mouse_odom_x, p.mouse_odom_y),
+            (math.nan,),
+        ))
         motion = wheel_motion(rps, p.steering_angle)
         vx = vy = speed = ax = ay = accel = math.nan
         if motion is None:

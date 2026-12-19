@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from cm4.bridge.packet_codec import PAD_POLAR_BIT, build_packet, encode_two_byte
-from host.apps.main_motion_plot import MotionPlot
+from host.apps.main_motion_plot import ODOMETRY, MotionPlot
 from host.lib.atlas_motion import CORNERS, PROFILES, encode_motion
 from host.lib.feedback.receiver import multicast_endpoint
 from host.lib.main_dualsense import DualSense, Intent, PadControl
@@ -353,6 +353,12 @@ class Console(QWidget):
         layout.addWidget(self.views)
         self.plot = MotionPlot()
         self.views.addTab(self.plot, "走行グラフ  5秒")
+        self.odom_plot = MotionPlot(ODOMETRY)
+        self.odom_plot.setToolTip(
+            "Radxaの帰還値。機体Xは前、Yは左。推定位置はVision基準、マウスは起動からの累積変位。"
+            "矛盾度は各輪から求めた機体中心速度と4輪平均との差のRMS。"
+        )
+        self.views.addTab(self.odom_plot, "オドメトリ  5秒")
         panel = QWidget()
         self.views.addTab(panel, "車輪・センサー")
         sensors = QVBoxLayout(panel)
@@ -542,6 +548,7 @@ class Console(QWidget):
         self.last_tx = self.counter = 0
         self.show_status({})
         self.plot.set_samples(())
+        self.odom_plot.set_samples(())
 
     def mode_changed(self):
         self.stop()
@@ -591,6 +598,7 @@ class Console(QWidget):
                                              display(fb["battery"] if fb else None, 2), data.get("errors","—"))):
             label.setText(str(text))
         self.plot.set_samples(data.get("samples", ()))
+        self.odom_plot.set_samples(data.get("odometry", ()))
         self.show_diagnostics(data)
         self.table.horizontalHeaderItem(2).setText("|指令| [A]" if ready else "電流 [A]")
         for i in range(4):
