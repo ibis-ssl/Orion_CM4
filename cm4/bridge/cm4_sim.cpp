@@ -43,6 +43,8 @@
 #include "cm4_sim_feedback_adapter.h"
 #include "config_packet.h"
 #include "diag_packet.h"
+#include "path_follower.h"
+#include "path_packet.h"
 #include "robot_command_ops.h"
 #include "robot_feedback_packet.h"
 #include "robot_packet.h"
@@ -101,6 +103,7 @@ struct Options
   uint32_t seed = 0;
 
   bool vision_echo_feedback = true;  // --vision-echo crane で false
+  bool path_follow = false;          // --path-follow で mode 4 の経路を使う（既定は無効）
 
   orion::PositionControllerConfig control;
 };
@@ -126,6 +129,7 @@ void printUsage(const char * argv0)
     "                            実ネットワークへ出すときだけ明示する ('' で OS 任せ)\n"
     "  --no-feedback-relay       multicast 再配信を行わない\n"
     "  --rate-hz 1000            制御レート\n"
+    "  --path-follow             mode 4 の経路 (PATH_*) で目標点と通過速度を決める (既定は無効)\n"
     "  --rx-delay-ms 0           crane -> CM4 経路への固定遅延\n"
     "  --rx-jitter-ms 0          同 ジッタ (一様分布 +-)\n"
     "  --rx-loss-rate 0.0        同 パケットロス率 0.0..1.0\n"
@@ -214,6 +218,8 @@ bool parseOptions(int argc, char * argv[], Options * o)
     } else if (a == "--multicast-if") {
       if (!next(&v)) return false;
       o->multicast_if = v;
+    } else if (a == "--path-follow") {
+      o->path_follow = true;
     } else if (a == "--no-feedback-relay") {
       o->feedback_relay = false;
     } else if (a == "--rate-hz") {
@@ -407,6 +413,9 @@ struct RobotState
   // 共有制御器の翻訳単位に static で置いてはならない (最大 11 台を 1 プロセスで
   // 回すので、置いた瞬間に全機の積分が 1 つの器に混ざる)。
   orion::PositionControllerState control_state;
+  // 経路追従の状態。control_state と同じ条件でリセットする。
+  orion::PathFollowState path_state;
+  orion::PathFollowResult path_result;
 
   // 最後に表示した停止理由。共有制御器が reason を返すのは、実機と sim の
   // どちらでも「なぜ止まっているか」を言えるようにするため。実機側
@@ -761,6 +770,8 @@ int main(int argc, char * argv[])
         // simulator-cli は robot_id >= 11 と「64 バイト全ゼロ」の二重で弾く。
         out_slot[0] = kEmptySlotRobotId;
         orion::resetPositionControllerState(&st.control_state);
+        orion::resetPathFollowState(&st.path_state);
+        st.path_result = orion::PathFollowResult();
         continue;
       }
 
@@ -797,6 +808,8 @@ int main(int argc, char * argv[])
         // 素通し中は制御器が呼ばれないので、ここで状態を捨てる。残したまま mode 4 へ
         // 戻ると、素通しだった間の古い積分と古い位置が 1 周期目に効いてしまう。
         orion::resetPositionControllerState(&st.control_state);
+        orion::resetPathFollowState(&st.path_state);
+        st.path_result = orion::PathFollowResult();
         continue;
       }
 
@@ -810,7 +823,30 @@ int main(int argc, char * argv[])
       in.feedback_time_ms = st.feedback_time_ms;
       in.now_ms = now_ms;
 
+      // 経路追従: computePositionControl の前に目標点・終端速度・速度上限を差し替える。
+      st.path_result = orion::PathFollowResult();
+      if (opt.path_follow) {
+        orion::PathCommand path_cmd;
+        decodePathCommand(st.command, &path_cmd);
+        orion::PathFollowInput path_in;
+        path_in.current_pos[0] = st.feedback_pos[0];
+        path_in.current_pos[1] = st.feedback_pos[1];
+        path_in.linear_velocity_limit = cmd.linear_velocity_limit;
+        path_in.feedback_time_ms = st.feedback_time_ms;
+        path_in.now_ms = now_ms;
+        st.path_result = computePathFollow(path_cmd, path_in, opt.control, &st.path_state);
+        if (st.path_result.status == orion::PathStatus::Active) {
+          in.target_global_pos[0] = st.path_result.target[0];
+          in.target_global_pos[1] = st.path_result.target[1];
+          in.terminal_velocity_xy[0] = st.path_result.terminal_velocity_xy[0];
+          in.terminal_velocity_xy[1] = st.path_result.terminal_velocity_xy[1];
+          in.terminal_velocity = st.path_result.terminal_velocity;
+          in.linear_velocity_limit = st.path_result.linear_velocity_limit;
+        }
+      }
+
       const orion::PositionControllerOutput out = computePositionControl(in, opt.control, &st.control_state);
+      if (opt.path_follow) orion::notifyPathFollowControlResult(&st.path_state, out.reason);
 
       // 共有制御器が reason を返すのは両バイナリがログに出すため。実機側と同じく
       // 「変わった周期だけ」出す (毎周期出すと 1 kHz でログが埋まる)。
@@ -844,13 +880,16 @@ int main(int argc, char * argv[])
       st.tx_check_counter = out_slot[1 + CHECK_COUNTER];
       st.last_output_r = out.polar_velocity_r;
       st.last_output_theta = out.polar_velocity_theta;
-      st.last_target_x = cmd.target_global_pos[0];
-      st.last_target_y = cmd.target_global_pos[1];
-      st.last_target_speed = out.feedforward_rejected
+      const bool path_active = st.path_result.status == orion::PathStatus::Active;
+      st.last_target_x = path_active ? st.path_result.target[0] : cmd.target_global_pos[0];
+      st.last_target_y = path_active ? st.path_result.target[1] : cmd.target_global_pos[1];
+      st.last_target_speed = path_active ? st.path_result.terminal_velocity
+                             : out.feedforward_rejected
                                ? 0.f
                                : hypotf(cmd.mode_args.position_target.terminal_velocity_x,
                                         cmd.mode_args.position_target.terminal_velocity_y);
-      st.last_path_remaining = st.has_feedback
+      st.last_path_remaining = path_active ? st.path_result.path_remaining
+                               : st.has_feedback
                                  ? hypotf(st.last_target_x - st.feedback_pos[0], st.last_target_y - st.feedback_pos[1])
                                  : 0.f;
     }
@@ -869,8 +908,14 @@ int main(int argc, char * argv[])
       snap.reason = st.last_diag_reason;
       uint8_t flags = 0;
       if (st.last_stop_emergency_out) flags |= (1u << orion::kDiagFlagStopEmergencyOut);
-      if (st.last_pos_ctrl_active && (st.command[FLAGS] & (1u << kFlagPathValidBit)) != 0) {
+      // PATH_VALID=1 の指令を、経路追従が無効、または検査で使わなかった場合だけ rejected にする。
+      if (st.last_pos_ctrl_active && (st.command[FLAGS] & (1u << kFlagPathValidBit)) != 0 &&
+          st.path_result.status != orion::PathStatus::Active) {
         flags |= (1u << orion::kDiagFlagPathRejected);
+      }
+      if (st.last_pos_ctrl_active && st.path_result.status == orion::PathStatus::Active) {
+        flags |= (1u << orion::kDiagFlagPathActive);
+        if (st.path_result.corner_limited) flags |= (1u << orion::kDiagFlagCornerLimited);
       }
       if (st.last_ff_rejected) flags |= (1u << orion::kDiagFlagFeedforwardRejected);
       if (!st.last_pos_ctrl_active) flags |= (1u << orion::kDiagFlagPassthrough);

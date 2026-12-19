@@ -38,7 +38,7 @@ from packet_codec import (  # noqa: E402
     MODE_POSITION_TARGET, PACKET_SIZE, SLOT_SIZE, SLOTS, STOP_EMERGENCY_BIT,
     TARGET_GLOBAL_POS_X_HIGH, TARGET_GLOBAL_POS_Y_HIGH, TARGET_GLOBAL_THETA_HIGH,
     TERMINAL_VELOCITY_HIGH, VISION_GLOBAL_THETA_HIGH, VISION_GLOBAL_X_HIGH, VISION_GLOBAL_Y_HIGH,
-    PATH_VALID_BIT, SEQUENCE_VALID_BIT, DIAG_PACKET_SIZE, DIAG_FLAG_PATH_REJECTED,
+    PATH_VALID_BIT, SEQUENCE_VALID_BIT, DIAG_PACKET_SIZE, DIAG_FLAG_PATH_REJECTED, DIAG_FLAG_PATH_ACTIVE,
     DIAG_FLAG_PASSTHROUGH, build_config_packet, build_config_packet_v3, decode_diag_packet,
     decode_two_byte, encode_two_byte)
 
@@ -898,6 +898,66 @@ class Cm4SimSmokeTest(unittest.TestCase):
             sim.close()
             mc0.close()
             mc1.close()
+
+    def _path_command(self, counter, vertices, end_speed, generation=1, target=(5.0, 0.0)):
+        """mode 4 + PATH_VALID の指令。vertices は (x, y, 許容誤差[m]) のリスト。"""
+        cmd = bytearray(build_command(counter, target=target))
+        cmd[FLAGS] |= (1 << PATH_VALID_BIT)
+        cmd[38] = (len(vertices) & 0x07) | ((generation & 0x1F) << 3)
+        cmd[39:41] = bytes(encode_two_byte(end_speed, 32.767))
+        for i, (x, y, tol) in enumerate(vertices):
+            base = 41 + 5 * i
+            cmd[base:base + 2] = bytes(encode_two_byte(x, 32.767))
+            cmd[base + 2:base + 4] = bytes(encode_two_byte(y, 32.767))
+            cmd[base + 4] = int(round(tol / 0.005))
+        return bytes(cmd)
+
+    def _latest_diag(self, sock, wait_s=0.1):
+        latest = None
+        end = time.time() + wait_s
+        while time.time() < end:
+            sock.settimeout(0.05)
+            try:
+                data = sock.recv(256)
+                if len(data) == DIAG_PACKET_SIZE:
+                    latest = decode_diag_packet(data)
+            except socket.timeout:
+                pass
+        return latest
+
+    def test_path_follow_uses_lookahead_point_when_enabled(self):
+        """--path-follow のとき、経路の射影点から lookahead 先を目標にし、診断が path_active になること。
+        無効（既定）のときは受けた指令のサブゴールをそのまま使い、path_rejected になること。"""
+        for enabled in (True, False):
+            sim = Cm4Sim(robot_ids="0", extra_args=("--path-follow",) if enabled else ())
+            group = "224.5.20.100"
+            mc = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            mc.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            mc.bind((group, sim.diag_port_base))
+            mc.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                          socket.inet_aton(group) + socket.inet_aton("127.0.0.1"))
+            try:
+                for seq in range(1, 30):
+                    # 機体は (0.5, 0)。経路は (0.5,0) -> (2,0)。基本指令のサブゴールは (5,0)。
+                    cmd = self._path_command(seq, [(0.5, 0.0, 0.0), (2.0, 0.0, 0.0)], 0.0)
+                    sim.send_command(build_packet(0, cmd))
+                    sim.send_feedback(0, seq, 0.5, 0.0)
+                    time.sleep(0.01)
+                diag = self._latest_diag(mc)
+                self.assertIsNotNone(diag)
+                if enabled:
+                    self.assertTrue(diag["flags"] & (1 << DIAG_FLAG_PATH_ACTIVE))
+                    self.assertFalse(diag["flags"] & (1 << DIAG_FLAG_PATH_REJECTED))
+                    # 射影点 0.5 から lookahead 0.3 先
+                    self.assertAlmostEqual(diag["target_x"], 0.8, delta=0.02)
+                    self.assertAlmostEqual(diag["path_remaining"], 1.5, delta=0.02)
+                else:
+                    self.assertFalse(diag["flags"] & (1 << DIAG_FLAG_PATH_ACTIVE))
+                    self.assertTrue(diag["flags"] & (1 << DIAG_FLAG_PATH_REJECTED))
+                    self.assertAlmostEqual(diag["target_x"], 5.0, delta=0.02)
+            finally:
+                sim.close()
+                mc.close()
 
     def test_flags_bit6_bit7_masked_in_output(self):
         """simulator-cli 向け出力で FLAGS bit 6・7 と対応領域がクリアされること。"""

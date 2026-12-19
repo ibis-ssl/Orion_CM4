@@ -45,6 +45,8 @@
 #include "../control/position_controller.h"
 #include "config_packet.h"
 #include "diag_packet.h"
+#include "path_follower.h"
+#include "path_packet.h"
 #include "robot_command_ops.h"
 #include "robot_feedback_packet.h"
 #include "robot_packet.h"
@@ -388,6 +390,7 @@ void printUsage()
     "  --timing-trace <path>       UDP/UART timing CSV (新規ファイルのみ)\n"
     "  --timing-seconds <seconds>  timing trace 記録時間 (既定 30 秒)\n"
     "  --passthrough               mode 4 でも位置制御せず素通しする (A/B 比較用)\n"
+    "  --path-follow               mode 4 の経路 (PATH_*) を使って目標点と通過速度を決める (既定は無効)\n"
     "  --kp / --decel / --tolerance                位置制御のゲイン・許容誤差\n"
     "  --command-timeout-ms / --feedback-timeout-ms  安全停止までの無通信時間\n"
     "  --debug                     UART へ送らず 72 バイトを 16 進表示する\n"
@@ -424,6 +427,7 @@ int main(int argc, char * argv[])
   }
   const bool atlas = machine == "atlas";
   bool passthrough_forced = hasFlag(argc, argv, "--passthrough");
+  const bool path_follow_enabled = hasFlag(argc, argv, "--path-follow");
   int tx_rate_hz = getIntOption(argc, argv, "--tx-rate-hz", DEFAULT_TX_RATE_HZ);
   const char * timing_trace_path = getStringOption(argc, argv, "--timing-trace", nullptr);
   int timing_seconds = getIntOption(argc, argv, "--timing-seconds", 30);
@@ -474,7 +478,7 @@ int main(int argc, char * argv[])
   printf("UART %s %d bps\n", serial_port_path, uart_baudrate);
   printf("ID %d%s\n", machine_id, robot_id_explicit ? " (--robot-id 指定)" : " (wlan0 から検出)");
   printf("AI cmd UDP %d / local cam UDP %d / feedback UDP 127.0.0.1:%d / config UDP %d\n", ai_cmd_port, local_cam_port, feedback_port, config_port);
-  printf("passthrough %d / tx rate %d Hz (%lld ms)\n", passthrough_forced, tx_rate_hz, tx_period_ms);
+  printf("passthrough %d / path-follow %d / tx rate %d Hz (%lld ms)\n", passthrough_forced, path_follow_enabled, tx_rate_hz, tx_period_ms);
   printf("control kp %.2f decel %.2f tol %.3f cmd-timeout %u ms fb-timeout %u ms\n", control_config.position_gain, control_config.deceleration,
     control_config.position_tolerance, control_config.command_timeout_ms, control_config.feedback_timeout_ms);
 
@@ -622,6 +626,9 @@ int main(int argc, char * argv[])
   orion::ConfigReceiver config_receiver;
   // 位置制御の積分・微分の状態。実機は 1 プロセス 1 台なのでここに 1 つ持つ。
   orion::PositionControllerState control_state;
+  // 経路追従の状態（--path-follow のときだけ使う）。control_state と同じ条件でリセットする。
+  orion::PathFollowState path_state;
+  orion::PathFollowResult path_result;
   orion::PositionControllerReason pre_reason = orion::PositionControllerReason::FeedbackStale;
   bool pre_ff_rejected = false;
   // 「最後に表示したときの crane 由来 check_counter」。pre_check_cnt とは別に持つ。
@@ -826,7 +833,31 @@ int main(int argc, char * argv[])
       in.feedback_time_ms = (uint64_t)feedback_time_ms;
       in.now_ms = (uint64_t)now_ms;
 
+      // 経路追従: computePositionControl の「前」に入力の目標点・終端速度・速度上限を差し替える。
+      // 検査に通らない、または経路が無いときは受けた指令のサブゴールをそのまま使う。
+      path_result = orion::PathFollowResult();
+      if (path_follow_enabled) {
+        orion::PathCommand path_cmd;
+        decodePathCommand(reinterpret_cast<const uint8_t *>(latest_cmd), &path_cmd);
+        orion::PathFollowInput path_in;
+        path_in.current_pos[0] = feedback_pos[0];
+        path_in.current_pos[1] = feedback_pos[1];
+        path_in.linear_velocity_limit = cmd.linear_velocity_limit;
+        path_in.feedback_time_ms = (uint64_t)feedback_time_ms;
+        path_in.now_ms = (uint64_t)now_ms;
+        path_result = computePathFollow(path_cmd, path_in, control_config, &path_state);
+        if (path_result.status == orion::PathStatus::Active) {
+          in.target_global_pos[0] = path_result.target[0];
+          in.target_global_pos[1] = path_result.target[1];
+          in.terminal_velocity_xy[0] = path_result.terminal_velocity_xy[0];
+          in.terminal_velocity_xy[1] = path_result.terminal_velocity_xy[1];
+          in.terminal_velocity = path_result.terminal_velocity;
+          in.linear_velocity_limit = path_result.linear_velocity_limit;
+        }
+      }
+
       control_out = computePositionControl(in, control_config, &control_state);
+      if (path_follow_enabled) orion::notifyPathFollowControlResult(&path_state, control_out.reason);
 
       // check_counter は CM4 が採番する。G474 の checkConnect2AI() は
       // 「変化していること」だけを見るので、毎送信で変えなければならない。
@@ -850,6 +881,8 @@ int main(int argc, char * argv[])
       // 素通し (mode 3) や passthrough 強制の間は制御器が呼ばれない。状態を残すと、
       // mode 4 へ戻った 1 周期目に素通しだった間の古い積分と古い位置が効く。
       orion::resetPositionControllerState(&control_state);
+      orion::resetPathFollowState(&path_state);
+      path_result = orion::PathFollowResult();
     }
 
     const bool has_recent_camera = last_cam_time > 0 && (now_ms - last_cam_time) <= LOCAL_CAMERA_TIMEOUT_MS;
@@ -958,8 +991,14 @@ int main(int argc, char * argv[])
         if ((static_cast<uint8_t>(uart_tx_buf[FLAGS]) & (1u << STOP_EMERGENCY)) != 0) {
           flags |= (1u << orion::kDiagFlagStopEmergencyOut);
         }
-        if (position_control_active && (static_cast<uint8_t>(latest_cmd[FLAGS]) & (1u << kFlagPathValidBit)) != 0) {
+        // PATH_VALID=1 の指令を、経路追従が無効、または検査で使わなかった場合だけ rejected にする。
+        if (position_control_active && (static_cast<uint8_t>(latest_cmd[FLAGS]) & (1u << kFlagPathValidBit)) != 0 &&
+            path_result.status != orion::PathStatus::Active) {
           flags |= (1u << orion::kDiagFlagPathRejected);
+        }
+        if (position_control_active && path_result.status == orion::PathStatus::Active) {
+          flags |= (1u << orion::kDiagFlagPathActive);
+          if (path_result.corner_limited) flags |= (1u << orion::kDiagFlagCornerLimited);
         }
         if (position_control_active && control_out.feedforward_rejected) {
           flags |= (1u << orion::kDiagFlagFeedforwardRejected);
@@ -1009,14 +1048,21 @@ int main(int argc, char * argv[])
           RobotCommandSerializedV2 serialized;
           memcpy(serialized.data, latest_cmd, AI_CMD_V2_SIZE);
           const RobotCommandV2 cmd = RobotCommandSerializedV2_deserialize(&serialized);
-          snap.target_x = cmd.target_global_pos[0];
-          snap.target_y = cmd.target_global_pos[1];
-          if (!control_out.feedforward_rejected) {
-            snap.target_speed = std::hypot(cmd.mode_args.position_target.terminal_velocity_x,
-                                           cmd.mode_args.position_target.terminal_velocity_y);
-          }
-          if (has_feedback) {
-            snap.path_remaining = std::hypot(snap.target_x - snap.position_x, snap.target_y - snap.position_y);
+          if (path_result.status == orion::PathStatus::Active) {
+            snap.target_x = path_result.target[0];
+            snap.target_y = path_result.target[1];
+            snap.target_speed = path_result.terminal_velocity;
+            snap.path_remaining = path_result.path_remaining;
+          } else {
+            snap.target_x = cmd.target_global_pos[0];
+            snap.target_y = cmd.target_global_pos[1];
+            if (!control_out.feedforward_rejected) {
+              snap.target_speed = std::hypot(cmd.mode_args.position_target.terminal_velocity_x,
+                                             cmd.mode_args.position_target.terminal_velocity_y);
+            }
+            if (has_feedback) {
+              snap.path_remaining = std::hypot(snap.target_x - snap.position_x, snap.target_y - snap.position_y);
+            }
           }
         }
         snap.config = control_config;
