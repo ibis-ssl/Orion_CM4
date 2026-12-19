@@ -6,6 +6,7 @@ import socket
 import threading
 import time
 from collections import deque
+from contextlib import ExitStack, closing, nullcontext
 from queue import Empty, SimpleQueue
 
 from cm4.bridge.packet_codec import (
@@ -73,28 +74,46 @@ DRIVE_STATES = {
 }
 
 
+def _open_sockets(machine, ip):
+    group, port = multicast_endpoint(machine)
+    with ExitStack() as stack:
+        def dynamic():
+            sock = stack.enter_context(closing(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)))
+            sock.bind((ip, 0))
+            return sock
+
+        try:
+            rx = stack.enter_context(closing(open_multicast_socket(group, port, ip)))
+            drive = stack.enter_context(closing(open_multicast_socket(group, 50400 + machine, ip)))
+            use_relay = False
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) != 10013:
+                raise
+            stack.close()
+            rx, drive = dynamic(), None
+            use_relay = True
+        rx.setblocking(False)
+        if drive is not None:
+            drive.setblocking(False)
+        tx = dynamic()
+        stack.pop_all()
+        return rx, drive, tx, use_relay
+
+
 class Link:
     def __init__(self, machine, port, interface, recorder=None):
         if not 0 <= machine <= 10 or not 1 <= port <= 65535:
             raise ValueError("機体IDまたはUDPポートが範囲外です")
         self.target = (f"192.168.20.{100 + machine}", port)
         self.ip = str(ipaddress.IPv4Address(resolve_feedback_interface_ip(machine, interface)))
-        self.rx = open_multicast_socket(*multicast_endpoint(machine), self.ip)
-        self.rx.setblocking(False)
+        self.machine = machine
+        self.relay_password = None
+        self.rx, self.drive_rx, self.tx, self.use_relay = _open_sockets(machine, self.ip)
         self.drive = None
         self.pairs = {}
         self.motion = MotionHistory()
         self.extras = {}
         self.cycles = deque(maxlen=13)
-        self.tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            self.tx.bind((self.ip, 0))
-            self.drive_rx = open_multicast_socket(multicast_endpoint(machine)[0], 50400 + machine, self.ip)
-            self.drive_rx.setblocking(False)
-        except OSError:
-            self.rx.close()
-            self.tx.close()
-            raise
         self.counter = 0
         self.received = self.errors = self.sent = 0
         self.times = deque()
@@ -215,6 +234,8 @@ class Link:
         self.updated = now
 
     def send(self, command, now):
+        if self.use_relay and not self.received:
+            return
         self.counter = (self.counter + 1) % 201
         command[CHECK_COUNTER] = self.counter
         packet = build_packet(command)
@@ -264,30 +285,49 @@ class Link:
 
     def run(self):
         # GUIの描画が止まっても更新期限を判定できるよう、通信は専用スレッドで行う。
-        with self.rx, self.drive_rx, self.tx:
+        with self.rx, self.drive_rx or nullcontext(), self.tx:
             try:
                 try:
+                    if self.use_relay:
+                        from host.lib.feedback.relay import relay
+                        args = (self.machine, self.target[0], self.rx,
+                                self.relay_password, self.closed, self.events)
+                        threading.Thread(target=relay, args=args, daemon=True).start()
                     self._loop()
                 finally:
+                    self.closed.set()
                     self.stop()
             except (OSError, ValueError) as exc:
                 self.events.put(("error", str(exc)))
 
+    def receive_batch(self, data, source, now):
+        # 中継では各フレームに1バイトの長さを付ける。CRCと周期の検証は通常受信と共通。
+        while data:
+            size = data[0]
+            if size not in (8, 24, 48, PACKET_SIZE) or size >= len(data):
+                self.errors += 1
+                return
+            handler = self.receive if size == PACKET_SIZE else self.receive_drive
+            handler(data[1:1 + size], source, now)
+            data = data[1 + size:]
+
+    @staticmethod
+    def _drain(sock, handler, size):
+        for _ in range(64):
+            try:
+                data, source = sock.recvfrom(size)
+            except BlockingIOError:
+                break
+            handler(data, source[0], time.monotonic())
+
     def _loop(self):
         next_status = 0
         while not self.closed.is_set():
-            for _ in range(64):
-                try:
-                    data, source = self.rx.recvfrom(4096)
-                except BlockingIOError:
-                    break
-                self.receive(data, source[0], time.monotonic())
-            for _ in range(64):
-                try:
-                    data, source = self.drive_rx.recvfrom(64)
-                except BlockingIOError:
-                    break
-                self.receive_drive(data, source[0], time.monotonic())
+            if self.use_relay:
+                self._drain(self.rx, self.receive_batch, 4096)
+            else:
+                self._drain(self.rx, self.receive, 4096)
+                self._drain(self.drive_rx, self.receive_drive, 64)
             now = time.monotonic()
             while True:
                 try:

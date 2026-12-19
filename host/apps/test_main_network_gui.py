@@ -31,6 +31,36 @@ class NetworkGuiTest(unittest.TestCase):
             self.link = Link(0, 12345, "127.0.0.1")
         self.robot = "192.168.20.100"
 
+    def test_reserved_multicast_port(self):
+        error = PermissionError()
+        error.winerror = 10013
+        with patch("host.lib.main_network.open_multicast_socket", side_effect=error):
+            link = Link(0, 12345, "127.0.0.1")
+        with link.rx, link.tx:
+            self.assertTrue(link.use_relay)
+            self.assertGreater(link.rx.getsockname()[1], 0)
+            self.assertIsNone(link.drive_rx)
+            link.send(neutral_command(), 1)
+            self.assertEqual(link.sent, 0)
+            frame = feedback(10)
+            state = bytearray([171, 236, 0, 1, 235, 0, 6, 10])
+            state[2] = crc8_atm(state[3:])
+            batch = bytes([128]) + frame + bytes([8]) + state
+            link.receive_batch(batch, self.robot, 1)
+            self.assertEqual(link.drive_status(1), "起動失敗")
+            self.assertIsNone(link.drive_status(1.11))
+            link.receive_batch(batch[:20], self.robot, 2)
+            self.assertEqual(link.received, 1)
+            self.assertEqual(link.errors, 1)
+
+    def test_other_permission_error(self):
+        self.assertFalse(self.link.use_relay)
+        with (
+            patch("host.lib.main_network.open_multicast_socket", side_effect=PermissionError()),
+            self.assertRaises(PermissionError),
+        ):
+            Link(0, 12345, "127.0.0.1")
+
     def test_motion_and_gaps(self):
         from host.lib.main_motion import M_PER_REV, POSITIONS, wheel_motion
         # 左旋回だけなら、車輪位置の非対称分を補正した機体中心の並進は0。

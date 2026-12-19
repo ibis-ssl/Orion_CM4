@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
@@ -157,6 +158,19 @@ class Console(QWidget):
         title = QLabel("4WS Main    │    ネットワークデバッグ")
         title.setObjectName("title")
         root.addWidget(title)
+        self.relay_password = None
+        self.ssh_box = QWidget()
+        ssh = QHBoxLayout(self.ssh_box)
+        ssh.addWidget(QLabel(f"UDP受信ポート予約中　radxa@192.168.20.{100 + machine} のSSHパスワード"))
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.Password)
+        ssh.addWidget(self.password)
+        login = QPushButton("帰還中継に接続")
+        login.clicked.connect(self.login)
+        self.password.returnPressed.connect(self.login)
+        ssh.addWidget(login)
+        root.addWidget(self.ssh_box)
+        self.ssh_box.hide()
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         surface = QWidget()
@@ -496,6 +510,12 @@ class Console(QWidget):
         self.lines.clear()
         self.log.clear()
 
+    def login(self):
+        self.relay_password = self.password.text()
+        self.password.clear()
+        self.ssh_box.hide()
+        self.retry_at = 0
+
     def connect_link(self):
         self.retry_at = time.monotonic() + 2
         try:
@@ -503,6 +523,10 @@ class Console(QWidget):
         except (ValueError, OSError) as exc:
             self.write(f"自動接続待ち  {exc}")
             return
+        self.link.relay_password = self.relay_password
+        group, port = multicast_endpoint(self.machine)
+        route = f"Radxa中継 → UDP {self.link.rx.getsockname()[1]}" if self.link.use_relay else f"{group}:{port}"
+        self.group.setTitle(f"フィードバック      {route}")
         self.worker = threading.Thread(target=self.link.run, daemon=True)
         self.worker.start()
         self.link.request("start", neutral_command(), 50)
@@ -689,8 +713,13 @@ class Console(QWidget):
                 self.show_status(value)
             else:
                 self.write(value)
-                if kind == "error":
+                if kind in ("error", "auth"):
                     self.disconnect_link()
+                    if kind == "auth":
+                        self.retry_at = float("inf")
+                        self.relay_password = None
+                        self.ssh_box.show()
+                        self.password.setFocus()
                 else:
                     self.stop()
                     self.link.request("start", neutral_command(), 50)

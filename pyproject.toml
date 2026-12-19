@@ -34,7 +34,7 @@ analyze-command-timing = "host.apps.analyze_command_timing:main"
 [project.optional-dependencies]
 # ホスト専用の依存。機体側の導入は cm4/setup.sh で構成ごとに行う。
 fleet = ["paramiko>=3.4"]
-main-gui = ["pygame-ce>=2.5,<3"]
+main-gui = ["pygame-ce>=2.5,<3", "paramiko>=3.4"]
 
 [tool.setuptools.packages.find]
 include = ["host*", "cm4*"]

@@ -2,11 +2,11 @@
 # 同期値からUDP転送元の機体種別を判別し、ペイロードは単一のデコーダで読む。
 from __future__ import annotations
 
-from dataclasses import asdict
 import math
 import socket
 import struct
-from typing import Iterator
+from collections.abc import Iterator
+from dataclasses import asdict
 
 from host.lib.feedback.packet import (
     PACKET_SIZE,
@@ -51,14 +51,18 @@ def resolve_feedback_interface_ip(machine_no: int, explicit_ip: str | None = Non
 
 def open_multicast_socket(group: str, port: int, interface_ip: str) -> socket.socket:
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
-        sock.bind(("", port))
-    except OSError:
-        sock.bind((interface_ip, port))
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("", port))
+        except OSError:
+            sock.bind((interface_ip, port))
 
-    membership = struct.pack("=4s4s", socket.inet_aton(group), socket.inet_aton(interface_ip))
-    sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, membership)
+        membership = struct.pack("=4s4s", socket.inet_aton(group), socket.inet_aton(interface_ip))
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, membership)
+    except OSError:
+        sock.close()
+        raise
     return sock
 
 

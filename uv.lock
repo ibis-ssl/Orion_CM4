@@ -657,6 +657,7 @@ fleet = [
     { name = "paramiko" },
 ]
 main-gui = [
+    { name = "paramiko" },
     { name = "pygame-ce" },
 ]
 
@@ -667,6 +668,7 @@ requires-dist = [
     { name = "numpy" },
     { name = "opencv-python" },
     { name = "paramiko", marker = "extra == 'fleet'", specifier = ">=3.4" },
+    { name = "paramiko", marker = "extra == 'main-gui'", specifier = ">=3.4" },
     { name = "pillow" },
     { name = "pygame-ce", marker = "extra == 'main-gui'", specifier = ">=2.5,<3" },
     { name = "pyside6" },
