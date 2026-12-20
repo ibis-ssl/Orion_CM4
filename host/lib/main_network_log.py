@@ -13,6 +13,9 @@ import time
 from cm4.bridge.packet_codec import CONTROL_MODE, FLAGS, PAD_POLAR_BIT, decode_two_byte
 from host.lib.feedback.packet import UDP_4WS_SYNC1
 
+# 共通帰還と別経路で届く診断のCSV照合期限。画面と制御には適用しない。
+MATCH_S = .25
+
 
 PAD = "left_x left_y right_x right_y r1 l1 cross triangle options up down left right".split()
 COMMAND = "tx_s counter mode flags target_heading_deg speed_m_s direction_rad agility yaw_priority motion_profile corner_distance_m manual_distance strategy".split()
@@ -103,22 +106,27 @@ class SessionLog:
         sent = {}
         diagnostics = {}
         odometry = {}
+        drives = {}
         previous = None
         tracker = None  # Trackerを受信した場合だけ開く。受信しない環境ではファイルを作らない。
 
         # 別ポートの駆動状態が先着・遅着するため照合期限まで受信順に保持する。
         def drain(now):
-            while pending and now - pending[0][0] >= .1:
+            while pending and now - pending[0][0] >= MATCH_S:
                 stamp, row, motion = pending.popleft()
+                drive_at, code = drives.pop((row[2], row[3]), (-math.inf, None))
+                if row[1] == "4ws" and abs(stamp-drive_at) < MATCH_S:
+                    row[4] = code
                 sample, values = diagnostics.pop((row[2], row[3]), (-math.inf, None))
                 at, rms, relative = odometry.pop((row[2], row[3]), (-math.inf, None, None))
-                if abs(stamp-at) < .1:
+                if abs(stamp-at) < MATCH_S:
                     row[RX.index("relative_deg")] = relative
                 else:
                     rms = None
-                feedback.writerow(row + (values if abs(stamp-sample) < .1 else [None]*len(DIAG)) + [rms] + motion)
-            for cache in (diagnostics, odometry):
-                while cache and now-next(iter(cache.values()))[0] >= .25:
+                feedback.writerow(row + (values if abs(stamp-sample) < MATCH_S else [None]*len(DIAG)) + [rms] + motion)
+            # 診断が先に届いた場合は共通帰還の待ち時間も含めて保持する。
+            for cache in (diagnostics, odometry, drives):
+                while cache and now-next(iter(cache.values()))[0] >= 2*MATCH_S:
                     cache.pop(next(iter(cache)))
 
         while not self.closed.is_set() or not self.events.empty():
@@ -132,6 +140,7 @@ class SessionLog:
                 drain(math.inf)
                 previous = None
                 sent.clear()
+                drives.clear()
                 diagnostics.clear()
                 odometry.clear()
             elif kind == "odom":
@@ -195,10 +204,7 @@ class SessionLog:
                     pass
             elif kind == "drive":
                 cycle, echo, code = args
-                for _, row, _ in reversed(pending):
-                    if row[2] == cycle and row[3] == echo and row[4] is None:
-                        row[4] = code
-                        break
+                drives[cycle, echo] = now, code
             if time.monotonic() - last_flush >= 1:
                 rx.flush()
                 tx.flush()

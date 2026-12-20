@@ -36,6 +36,7 @@ from host.lib.feedback.receiver import (
     resolve_feedback_interface_ip,
 )
 from host.lib.main_motion import MotionHistory
+from host.lib.main_network_log import MATCH_S
 
 
 def neutral_command(*, calibrate=False):
@@ -193,6 +194,9 @@ class Link:
                 or data[3:5] != b"\x01\xeb" or data[2] != crc8_atm(data[3:])
                 or data[6] not in DRIVE_STATES):
             return
+        # CSVは遅着した状態も別途照合する。画面の鮮度判定には使わない。
+        if self.recorder:
+            self.recorder.record("drive", now, data[5], data[7], data[6])
         self.pair(data[5], data[7], now, bytes(data))
 
     def pair(self, cycle, echo, now, message):
@@ -205,8 +209,6 @@ class Link:
             return
         del self.pairs[slot]
         data, stamp = (message, now) if message else (previous[3], previous[2])
-        if self.recorder:
-            self.recorder.record("drive", now, cycle, echo, data[6])
         if self.drive and now - self.drive[1] < .1:
             delta = (data[5] - self.drive[0][5]) & 255
             if not 0 < delta < 128:
@@ -326,6 +328,14 @@ class Link:
                 finally:
                     self.closed.set()
                     self.stop()
+                    if not self.use_relay:
+                        send_subscribe(self.rx, self.machine, 0)
+                        # 停止と購読解除を先に送信し、保存対象の末尾に対応する診断だけを待つ。
+                        if self.recorder and self.latest and self.latest.sync1 == UDP_4WS_SYNC1:
+                            deadline = time.monotonic() + MATCH_S
+                            while time.monotonic() < deadline:
+                                self._drain(self.drive_rx, self.receive_drive, 64)
+                                time.sleep(.003)
             except (OSError, ValueError) as exc:
                 self.events.put(("error", str(exc)))
 

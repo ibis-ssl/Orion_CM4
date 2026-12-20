@@ -664,10 +664,10 @@ class Console(QWidget):
         else:
             late = self.waiting_since is not None and time.monotonic() - self.waiting_since >= 3
             if late:
-                self.state.setText("マルチキャスト帰還待ち ／ 接続を確認")
+                self.state.setText("購読帰還待ち ／ 接続を確認")
                 self.state.setToolTip(
                     f"PC {self.link.ip} で有効な帰還がありません。機体の給電と接続先を確認してください。"
-                    "pingだけ応答する場合は、機体を停止してGUIを閉じ、機体用Wi-Fiを再接続してください。"
+                    "機体用Wi-Fiと、Radxaの帰還サービスがUDP 12360で購読を受け付けているか確認してください。"
                 )
             else:
                 self.state.setText("feedback 待ち" if self.link else "自動接続待ち")
@@ -777,7 +777,7 @@ class Console(QWidget):
                 if not log.dropped:
                     self.write(f"CSV  {log.path}")
         if self.link and not self.fresh and now >= self.retry_at and self.interface == "auto":
-            # 起動後にWi-Fiが接続された場合も、新しい経路でマルチキャストへ参加する。
+            # Wi-Fi接続後の経路から共通帰還を購読し、診断グループに参加する。
             from host.lib.feedback.receiver import resolve_feedback_interface_ip
             self.retry_at = now + 2
             if resolve_feedback_interface_ip(self.machine) != self.link.ip:

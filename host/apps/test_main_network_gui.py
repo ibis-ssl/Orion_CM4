@@ -271,6 +271,29 @@ class NetworkGuiTest(unittest.TestCase):
             self.assertEqual(tx["r1"], "1")
             self.assertEqual(tx["tx_s"], rows[0]["tx_s"])
 
+    def test_delayed_diagnostics_only_in_csv(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = SessionLog(0, folder)
+            self.link.recorder = log
+            for cycle, delay, echo in ((1, .18, 10), (2, .26, 10), (3, .15, 11)):
+                now = log.start + cycle
+                raw = feedback(10)
+                raw[4] = cycle
+                raw[2] = calc_feedback_crc8(raw)
+                self.link.receive(raw, self.robot, now)
+                for msg in (bytearray([171,236,0,1,235,cycle,2,echo]),
+                            bytearray([171,237,0,1,cycle,echo,255,0])+bytearray(40),
+                            bytearray(struct.pack("<6BHf",171,240,0,1,cycle,echo,125,-15))):
+                    msg[2] = crc8_atm(msg[3:])
+                    self.link.receive_drive(msg, self.robot, now+delay)
+                self.assertIsNone(self.link.drive_status(now+delay))
+                self.assertIsNone(self.link.diagnostics(now+delay)[0])
+            log.close()
+            with (log.path / "feedback.csv").open(encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual([(r["drive_code"], r["target_rpm_0"], r["wheel_rms_m_s"]) for r in rows],
+                             [("2", "0", "0.125"), ("", "", ""), ("", "", "")])
+
     def test_strategy_feedback_log(self):
         with tempfile.TemporaryDirectory() as folder:
             log = SessionLog(0, folder)
@@ -314,7 +337,7 @@ class NetworkGuiTest(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory() as folder, patch("host.apps.main_network_gui.DualSense"), \
                 patch("host.lib.main_network.open_multicast_socket") as multicast, patch("socket.socket") as udp, \
-                patch("host.lib.main_network.send_subscribe"):  # 購読の sendto を指令の送信数に混ぜない
+                patch("host.lib.main_network.send_subscribe") as subscription:
             multicast.return_value.recvfrom.side_effect = BlockingIOError
             udp.return_value.recvfrom.side_effect = BlockingIOError  # feedback は購読 unicast ソケット
             sent = threading.Event()
@@ -327,7 +350,7 @@ class NetworkGuiTest(unittest.TestCase):
                     window.show_status({})
                     window.waiting_since -= 4
                     window.show_status({})
-                    self.assertIn("マルチキャスト", window.state.text())
+                    self.assertIn("購読", window.state.text())
                     self.assertIn("Wi-Fi", window.state.toolTip())
                     with patch.object(self.link, "use_relay", True):
                         window.show_status({})
@@ -388,6 +411,7 @@ class NetworkGuiTest(unittest.TestCase):
             self.assertEqual(len(rows), udp.return_value.sendto.call_count)
             self.assertGreaterEqual(len(rows), 4)
             self.assertEqual(rows[-1]["flags"], "8")
+            self.assertEqual(subscription.call_args.args[1:], (0, 0))
 
     def test_csv_unwritable_parent(self):
         with tempfile.TemporaryDirectory() as folder:
