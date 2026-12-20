@@ -13,6 +13,9 @@ struct AtlasStrategy {
   float angle[4]{}, rps[4]{}, yaw = 0;
   bool valid = false, ranged = false, winding = false;
   long long range_stamp = -1, quiet = -1;
+  long long started = -1, aligned = -1;
+  int winding_heading = -1;
+  bool finished = false;
   int lower[4]{}, upper[4]{}, neutral[4]{};
   uint8_t cycle = 0, echo = 0;
 
@@ -24,7 +27,8 @@ struct AtlasStrategy {
 
   void reset() {
     motion = AtlasMotion{};
-    winding = false;
+    winding = finished = false;
+    winding_heading = -1;
     quiet = planned_at = counter = -1;
     turn = 0;
     for (auto &at : switched) at = -1000;
@@ -82,16 +86,36 @@ struct AtlasStrategy {
     }
     // 静止中は同じ車輪軸方向で中立に近い角度を固定する。
     double heading = (raw(p+8)-32767)*M_PI/32767 - yaw*M_PI/180;
-    if (raw(p+24)!=32767 || speed>0.05 || std::abs(std::remainder(heading,2*M_PI))>0.01745) {
-      winding = false; quiet = -1;
+    // 操舵で生じる受動回転・方位変化と、新しい操作を区別する。
+    if (raw(p+24)!=32767 || winding_heading!=raw(p+8)) {
+      winding = finished = false;
+      winding_heading = raw(p+8);
+      quiet = -1;
+    }
+    if (winding) {
+      bool reached = true;
+      for (int i=0;i<4;++i)
+        reached &= std::abs(angle[i]*1000-neutral[i]) <= 174.533;
+      if (!reached) aligned = -1;
+      else if (aligned<0) aligned = now;
+      // 同じ停止中に反復させない。固着時も通常の方位制御へ戻す。
+      if ((aligned>=0 && now-aligned>=80) || now-started>=2000) {
+        winding = false;
+        finished = true;
+      }
+    } else if (finished || raw(p+24)!=32767 || speed>0.05 ||
+               std::abs(std::remainder(heading,2*M_PI))>0.01745) {
+      quiet = -1;
     } else if (quiet<0) {
       quiet = now;
-    } else if (now-quiet>=250 && outside && !winding) {
+    } else if (now-quiet>=250 && outside) {
       for (int i=0;i<4;++i) {
         neutral[i] = std::lround(1000*(std::abs(angle[i])>M_PI ?
             std::remainder(double(angle[i]),M_PI) : double(angle[i])));
       }
       winding = true;
+      started = now;
+      aligned = -1;
     }
     p[44] = winding;
     double slow = std::clamp((0.15-speed)/0.10,0.0,1.0);

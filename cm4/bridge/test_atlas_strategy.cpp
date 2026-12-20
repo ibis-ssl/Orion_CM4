@@ -25,6 +25,14 @@ int main() {
   assert(update(280) && p[44] && std::abs(angle(0))<2);
   word(f+100,32767+3000);
   assert(update(300) && p[44] && std::abs(angle(0))<2);
+  // 操舵の反力で384 rpm・1.3度に達しても保持する。方位指令の変更は即時解除。
+  float rate=6.4f, yaw=1.3f;
+  memcpy(f+72,&rate,4); memcpy(f+20,&yaw,4);
+  assert(update(302) && p[44] && std::abs(angle(0))<2);
+  word(p+8,32768);
+  assert(update(304) && !p[44]);
+  word(p+8,32767);
+  memset(f+72,0,4); memset(f+20,0,4);
   p[22]=40;
   assert(update(320) && !p[44]);
   p[22]=32;
@@ -35,6 +43,28 @@ int main() {
   assert(!update(400));
   r[6]=7; r[2]=feedbackCrc8(r+3,21);
   assert(!update(420));
+
+  // 固着時は同じ停止中に再試行しない。新しい操作、停止、帰還失効も確認。
+  r[6]=15; r[2]=feedbackCrc8(r+3,21);
+  s.reset();
+  for (int ms=0; ms<=2600; ms+=20) {
+    assert(update(ms));
+    assert(bool(p[44])==(ms>=260 && ms<2260));
+  }
+  word(p+24,32768); assert(update(2620) && !p[44]);
+  word(p+24,32767);
+  for (int ms=2640;ms<=2900;ms+=20) assert(update(ms));
+  assert(p[44]);
+  word(p+24,32768); assert(update(2902) && !p[44]);
+  word(p+24,32767);
+  for (int ms=2904;ms<=3164;ms+=20) assert(update(ms));
+  assert(p[44]);
+  p[22]=40;
+  assert(update(3166) && !p[44]);
+  p[22]=32;
+  for (int ms=3168;ms<=3428;ms+=20) assert(update(ms));
+  assert(p[44] && !s.plan(p,3600) && !s.winding);
+  s.reset();
 
   // ±πの折り返しを通る連続旋回。指令の重複で予測角速度を変えない。
   r[6]=15; r[2]=feedbackCrc8(r+3,21);
