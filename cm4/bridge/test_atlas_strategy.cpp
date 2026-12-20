@@ -61,8 +61,27 @@ int main() {
   r[6]=7; r[2]=feedbackCrc8(r+3,21);
   assert(!update(420));
 
-  // 固着時は同じ停止中に再試行しない。新しい操作、停止、帰還失効も確認。
+  // 1軸だけ15度を超えると保持時間がリセットされる。14.9度で80 ms続けば完了。
   r[6]=15; r[2]=feedbackCrc8(r+3,21);
+  s.reset();
+  for (int i=0;i<4;++i) word(f+100+2*i,32767+6553);
+  for (int ms=0;ms<=260;ms+=20) assert(update(ms));
+  assert(p[44]);
+  auto residual=[&](double deg) {
+    for (int i=0;i<4;++i)
+      word(f+100+2*i,32767+std::lround((s.neutral[i]*.001+(i==3?deg:0)*M_PI/180)*32767/(10*M_PI)));
+  };
+  residual(14.9);
+  assert(update(280) && p[44]);
+  residual(15.1);
+  assert(update(360) && p[44]);
+  residual(14.9);
+  assert(update(380) && p[44]);
+  assert(update(459) && p[44]);
+  assert(update(460) && !p[44] && s.finished);
+
+  // 固着時は同じ停止中に再試行しない。新しい操作、停止、帰還失効も確認。
+  for (int i=0;i<4;++i) word(f+100+2*i,32767+6553);
   s.reset();
   for (int ms=0; ms<=2600; ms+=20) {
     assert(update(ms));

@@ -173,6 +173,39 @@ class AtlasTest(unittest.TestCase):
             self.assertFalse(winding)
 
     @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
+    def test_edge_with_lagging_feedback(self):
+        # 実走行でG1が端から約23度遅れた条件を左右で再現する。
+        edge = LIMITS[1] / 1000
+        for sign in (-1, 1):
+            with (
+                self.subTest(sign=sign),
+                subprocess.Popen(plant_args(FW), stdin=-1, stdout=-1, text=True) as proc,
+            ):
+                plan = strategy(LIB)
+                p = Plant(PARAMS, 1, 0)
+                for i, delay in enumerate(p.delay):
+                    p.angle[i] = sign * (-edge + .065 + (0 if i == 1 else math.pi))
+                    for j in range(len(delay)):
+                        delay[j] = p.angle[i]
+                exchange(proc, p, command(plan, 0, 1, 0, 0, p, True))
+                for tick in range(800):
+                    if tick >= 350:
+                        p.angle[1] = sign * (-edge + math.radians(23))
+                    goal = sign * (edge - math.tau + (-.065 if tick < 350 else .288))
+                    packet = command(plan, p.ms, 1, 2.7, goal, p) if tick % 10 == 0 else ""
+                    out = exchange(proc, p, packet)
+                    if tick == 350:
+                        self.assertGreater(max(map(abs, p.rpm)), 2 * RPM)
+                    if tick >= 350:
+                        self.assertTrue(any(out[4::3]))
+                        if sign * out[5] > -7000:
+                            self.assertLessEqual(max(map(abs, p.rpm)), .23 * RPM)
+                            break
+                    p.step(tick, out)
+                else:
+                    self.fail("減速後もG1の反転が始まらない")
+
+    @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
     def test_front_wheels_at_edge(self):
         # G0・G3が操舵端、G1・G2は逆回転で同方向へ走る状態から方向を変更する。
         edge = min(LIMITS[0], LIMITS[3]) / 1000

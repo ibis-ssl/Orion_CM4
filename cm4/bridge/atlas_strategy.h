@@ -130,7 +130,7 @@ struct AtlasStrategy {
     if (winding) {
       bool reached = true;
       for (int i=0;i<4;++i)
-        reached &= std::abs(angle[i]*1000-neutral[i]) <= 174.533;
+        reached &= std::abs(angle[i]*1000-neutral[i]) <= 1000*M_PI/12;
       if (!reached) aligned = -1;
       else if (aligned<0) aligned = now;
       // 同じ停止中に反復させない。固着時も通常の方位制御へ戻す。
