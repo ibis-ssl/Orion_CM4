@@ -652,10 +652,11 @@ class ForwardAiCmdV2Test(unittest.TestCase):
             os.close(slave)
 
     def test_rejects_invalid_body_compensation_options(self):
-        """機体座標の速度の写像の引数が不正なら、理由を出して起動しないこと。"""
+        """機体座標の補正の引数が不正なら、理由を出して起動しないこと。"""
         master, slave = pty.openpty()
         try:
-            for option, value in (("--body-map", "1,0,0"), ("--body-map", "2,0,0,2")):
+            for option, value in (("--body-map", "1,0,0"), ("--body-map", "2,0,0,2"),
+                                  ("--latency-comp-body-ms", "100"), ("--latency-comp-body-ms", "100,900")):
                 with self.subTest(option=option, value=value):
                     proc = subprocess.run([BIN, "--debug", "--serial-port", os.ttyname(slave), "--robot-id", "8", option, value],
                                           capture_output=True, text=True, timeout=10)

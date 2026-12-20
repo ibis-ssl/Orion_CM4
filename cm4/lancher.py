@@ -54,6 +54,7 @@ def start_control():
     # 位置制御の補正。未設定で無効。値の形式と範囲は doc/position_control.md を参照。
     for env_name, option in (
         ("ORION_CM4_LATENCY_COMP_MS", "--latency-comp-ms"),
+        ("ORION_CM4_LATENCY_COMP_BODY_MS", "--latency-comp-body-ms"),
         ("ORION_CM4_BODY_MAP", "--body-map"),
     ):
         value = os.environ.get(env_name)
