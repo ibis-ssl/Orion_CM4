@@ -18,6 +18,7 @@ else:
 
 MAIN, STEER0, STEER1, POWER = range(4)
 INFO, BEGIN, DATA, COMMIT, ENTER, CONFIRM, VERSION, ABORT, RESTART = range(9)
+VERSION_QUERY, VERSION_READ, BEGIN_V2 = 9, 10, 11
 IDLE, STAGING, RUNNING, DONE, FAILED = range(5)
 
 
@@ -51,7 +52,7 @@ class Link:
         raw = frame(target, op, self.seq, offset, data)
         prefix = b"ATU1" + raw[5:9]
         # 同じ位置への再送は受信済みデータと照合される。確定要求は再送しない。
-        for _ in range(5 if op in (INFO, DATA) else 1):
+        for _ in range(5 if op in (INFO, DATA, VERSION_READ) else 1):
             self.port.write(raw)
             self.port.flush()
             end = time.monotonic() + .4
@@ -157,10 +158,28 @@ def describe(target, image):
     return zlib.crc32(image), 0
 
 
-def update_can(link, target, image):
+def read_version(link, target, slot=0):
+    """各回の要求でキャッシュを更新し、照会失敗を過去の成功と区別する。"""
+    link.ask(target, VERSION_QUERY, slot)
+    deadline = time.monotonic() + 1.5
+    while True:
+        r = link.ask(target, VERSION_READ, slot)
+        if r.state != RUNNING or time.monotonic() >= deadline:
+            return r
+        time.sleep(.05)
+
+
+def update_can(link, target, image, *, v2=False):
     crc, build = describe(target, image)
+    if v2:
+        if target not in (STEER0, STEER1):
+            raise ValueError("V2はステア専用です")
+        tag, build = struct.unpack_from("<4sI", image, 0x400)
+        if tag != b"FWVR" or not build:
+            raise ValueError("ステアのビルドID不正")
+        crc = ab.crc32c(image)
     print(f"target={target} size={len(image)} crc={crc:08X} build={build:08X}", flush=True)
-    link.ask(target, BEGIN, len(image), struct.pack("<II", crc, build))
+    link.ask(target, BEGIN_V2 if v2 else BEGIN, len(image), struct.pack("<II", crc, build))
     block = 896 if target == POWER else len(image)
     last = None
     for start in range(0, len(image), block):
@@ -191,6 +210,14 @@ def update_can(link, target, image):
     print("verified", r)
 
 
+def check_services(port):
+    if port == "/dev/ttyAML1":
+        for unit in ("orion-command", "orion-feedback"):
+            check = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True)
+            if check.stdout.strip() not in ("inactive", "failed"):
+                raise RuntimeError(f"{unit} の停止を確認してください")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", default="/dev/ttyAML1")
@@ -200,13 +227,12 @@ def main():
     main_cmd = sub.add_parser("main")
     main_cmd.add_argument("slots", type=Path, nargs=2)
     for name in ("steer0", "steer1", "power"):
-        sub.add_parser(name).add_argument("image", type=Path)
+        command = sub.add_parser(name)
+        command.add_argument("image", type=Path)
+        if name != "power":
+            command.add_argument("--v2", action="store_true", help="互換ブート導入済みステアの復旧専用")
     args = parser.parse_args()
-    if args.port == "/dev/ttyAML1":
-        for unit in ("orion-command", "orion-feedback"):
-            check = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True)
-            if check.stdout.strip() not in ("inactive", "failed"):
-                parser.error(f"{unit} の停止を確認してください")
+    check_services(args.port)
     with serial.Serial(args.port, ab.UART_BAUD, timeout=.015, write_timeout=2, exclusive=True) as port:
         link = Link(port)
         time.sleep(.4)
@@ -231,7 +257,8 @@ def main():
         elif args.action == "main":
             update_main(link, [p.read_bytes() for p in args.slots])
         else:
-            update_can(link, {"steer0":STEER0, "steer1":STEER1, "power":POWER}[args.action], args.image.read_bytes())
+            update_can(link, {"steer0":STEER0, "steer1":STEER1, "power":POWER}[args.action],
+                       args.image.read_bytes(), v2=getattr(args, "v2", False))
 
 
 if __name__ == "__main__":

@@ -1,12 +1,39 @@
 # MCUファームウェア更新
 
+## 共通の照会と差分更新
+
+先にSBCの `cm4/firmware/` 一式を揃える。Python 3.9以上とpyserialを使う。安定給電で全輪を浮かせ、走行・充電・キック・デバッグを止める。下記の機種別手順でUARTを使うサービスを停止してから、リポジトリ直下で実行する。通信が切れても処理が継続される端末を使う。
+
+- `info` でMain両スロットと各CAN基板を照会する。Atlasのステアは旧ブートが `CAN=legacy`、互換ブートが `CAN=v2` と表示される。
+- `plan` で更新対象のbinを指定する。照会と比較だけが実行される。MainはA/Bを両方指定し、稼働側だけで更新の要否を判定する。非稼働側に `DIFFERENT` が表示されても、稼働側が一致していればMainは更新されない。
+- 内容を確認し、同じ引数で `plan` を `apply` に置き換える。指定した対象のビルドID・CRC32C・取得可能なサイズが一致した基板は更新されない。新旧の順序は判定しない。F303のSub、BLDC、電源はファイル内の情報だけで識別できないため、配布元と指定先を確認する。
+- `UNKNOWN` は空スロット、未対応、無応答、検証失敗を含む。更新対象を照合できなければ書込み前に停止する。書込み後は基板ごとに再照会し、不一致なら後続へ進まない。完了後は機種別の復帰手順に従う。
+
+AtlasではMain、ステア0、ステア1、電源の順に処理される。
+
+```bash
+.venv/bin/python cm4/firmware/mcu_update.py atlas info
+.venv/bin/python cm4/firmware/mcu_update.py atlas plan \
+  --main-a ~/atlas-fw/0.bin --main-b ~/atlas-fw/1.bin \
+  --steer0 ~/atlas-fw/steer.bin --steer1 ~/atlas-fw/steer.bin --power ~/atlas-fw/power.bin
+```
+
+OrionではSub、右BLDC、左BLDC、電源、Mainの順に処理される。共通ツールでは左右の差分を独立して判定し、1枚ずつ書き込む。
+
+```bash
+python3 cm4/firmware/mcu_update.py orion info
+python3 cm4/firmware/mcu_update.py orion plan \
+  --main-a main_a.bin --main-b main_b.bin --sub sub.bin \
+  --bldc-can1 bldc.bin --bldc-can2 bldc.bin --power power.bin
+```
+
 ## Atlasの更新
 
 Radxa ZEROからMain、ステアID 0と1、電源基板の順に更新する。対象と転送条件は[Atlasの更新仕様](../specs/common/atlas_firmware_update.md)を参照する。初回のみ4WS_MainFWの `doc/atlas_update.md` に従ってST-Linkでブートとアプリを導入する。Main単体のDebug／Release ELFで上書きするとJ13から更新できなくなる。
 
 1. 安定した給電を用意し、全輪を浮かせて固定する。走行、充電、キック、RTTデバッグを停止し、停止と電源電圧を確認する。
 2. 4WS_MainFWで `pwsh -File Script/build_atlas.ps1` を実行する。`build/slot0/app.bin` と `build/slot1/app.bin` をそれぞれ `0.bin`、`1.bin` としてRadxaの `~/atlas-fw/` に置く。ステアはV4用アプリ `G474_SWCLDvier.bin`、電源はノード100用 `F303_boost_app.bin` を同じ場所に `steer.bin`、`power.bin` として置く。保存設定とブートを含む全Flashイメージは使わない。
-3. Radxaのリポジトリで `cm4/firmware/atlas_updater.py` と `main_ab_updater.py` を同じ版に揃える。Python 3.9以上とpyserialが必要。両ブリッジを停止してJ13を占有する。通信が途切れても処理が継続できる端末で、以下を1行ずつ実行する。各行の結果を確認し、失敗時は次へ進まない。
+3. 両ブリッジを停止してJ13を占有する。通常は上記の共通ツールを使う。以下は版照会に未対応のMainやステアに初めて対応アプリを導入する場合と復旧時の個別操作で、差分判定を省略する。必要な対象だけ1行ずつ実行し、失敗時は次へ進まない。
 
 ```bash
 cd ~/Orion_CM4
@@ -22,6 +49,8 @@ atlas_fw restart
 atlas_fw info
 ```
 
+ステアの版照会は対応アプリを導入すれば既存ブートでも使える。互換CAN更新を使う場合は、ステア基板ごとにST-LinkでG474_SWCLDvierの `Script/initial_flash.ps1 -Configuration Release` を実行し、設定保持と基板IDを確認する。共通ツールでは版応答に従って転送方式が選択される。互換ブート導入済みで互換更新が中断したときだけ、状態を確認して同じ対象とファイルで `atlas_fw steer0 ~/atlas-fw/steer.bin --v2` のように再試行する。
+
 Mainは `state=4`（確定）、`step=0/1`（A/B）、`error=1`（周辺起動成功）を確認する。ステアと電源は各コマンドの `verified`、全バイトの書込み、CRCの一致を確認する。ステアの結果は最新1枚分で、Mainの再起動で消える。電源の `power version` が未取得なら配線、給電、CAN2と電源基板の応答を確認する。停止の通知がない場合は消去を開始できない。
 
 - Main転送中に途絶したら30秒以上待ち、`info` で起動先を確認する。仮起動中の `state=3` では同じ2ファイルを指定すると、実行中のサイズ・CRCと周辺起動を確認して確定する。`error=2` は周辺起動失敗。原因を解消して `restart` し、起動先を確認する。未確定のまま3回起動した次の起動では確定済みスロットに戻る。
@@ -34,6 +63,8 @@ systemctl is-active orion-command orion-feedback
 ```
 
 ## Orionの更新
+
+Mainの更新前にSub、左右BLDC、電源の版がすべて取得できることを確認する。仮起動後、稼働スロット・ビルドID・CRC32C・同一照会での周辺4枚の応答が確認されると確定要求が送信される。再起動後も確定状態と同じ版・周辺応答が確認される。未確定なら原因を除去して `python3 cm4/firmware/main_ab_updater.py --slot-a main_a.bin --slot-b main_b.bin --confirm-only` で同一成果物を照合して確定する。周辺起動確認に対応するMainと更新ツールを組み合わせる。
 
 CM4からUART接続のOrionMain（STM32G474）を更新し、OrionMainをゲートウェイとしてCAN上のSub、左右BLDC、Power（STM32F303）を更新する。OrionMainはA/Bスロット、CANノードは単一アプリ領域を使用する。転送データと書込み結果はCRC32Cで確認する。
 

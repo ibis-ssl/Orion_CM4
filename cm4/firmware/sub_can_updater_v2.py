@@ -187,6 +187,10 @@ class Gateway:
 def update(port: str, image_path: str, injection: int, inject_uart_crc_once: bool, node_can1: int, node_can2: int) -> float:
     with open(image_path, "rb") as file:
         image = file.read()
+    return update_image(port, image, injection, inject_uart_crc_once, node_can1, node_can2)
+
+
+def update_image(port, image, injection, inject_uart_crc_once, node_can1, node_can2):
     image_crc = crc32c(image)
     session = secrets.randbelow(255) + 1
     gateway = Gateway(port, inject_uart_crc_once)

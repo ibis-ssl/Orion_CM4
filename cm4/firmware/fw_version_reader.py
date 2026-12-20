@@ -16,6 +16,8 @@ REQUEST_SIZE = 72
 RESPONSE_SIZE = 60
 FW_VERSION_MAGIC = 0x52565746
 TARGETS = ("main_a", "main_b", "sub", "bldc_can1", "bldc_can2", "power")
+EXTENDED, PENDING = 0x0080, 0x0040
+READY, CONFIRMED = 0x8000, 0x4000
 
 
 def crc32c(data: bytes) -> int:
@@ -72,12 +74,15 @@ def read_response(port: str, timeout: float = 3.0) -> tuple[int, int, list[tuple
 
 
 def image_identity(path: Path) -> tuple[int, int]:
-    image = path.read_bytes()
+    return identity(path.read_bytes())
+
+
+def identity(image: bytes) -> tuple[int, int]:
     if len(image) < 0x408:
-        raise ValueError(f"image is too small: {path}")
+        raise ValueError("image is too small")
     magic, build_id = struct.unpack_from("<II", image, 0x400)
     if magic != FW_VERSION_MAGIC or build_id == 0:
-        raise ValueError(f"FW version descriptor not found: {path}")
+        raise ValueError("FW version descriptor not found")
     return build_id, crc32c(image)
 
 
@@ -97,6 +102,8 @@ def main() -> None:
     present_mask = masks & 0xFF
     valid_mask = masks >> 8
     print(f"active_slot={'AB'[active_slot] if active_slot in (0, 1) else '?'}")
+    if masks & EXTENDED:
+        print(f"pending={bool(masks & PENDING)} confirmed={bool(masks & CONFIRMED)} ready={bool(masks & READY)}")
     print("TARGET       BUILD_ID    BUILD_TIME            CRC32C     STATUS")
     for index, (target, (build_id, image_crc)) in enumerate(zip(TARGETS, entries)):
         expected_path = getattr(args, target)

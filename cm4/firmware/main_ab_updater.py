@@ -10,6 +10,11 @@ from pathlib import Path
 
 import serial
 
+if __package__:
+    from . import fw_version_reader as vr
+else:
+    import fw_version_reader as vr
+
 UART_BAUD = 1_000_000
 LEGACY_SIZE = 72
 MAGIC = b"OFW1"
@@ -57,8 +62,34 @@ def write_legacy_slow(serial_port: serial.Serial, command: int) -> None:
         time.sleep(0.05)
 
 
-def confirm_running_slot(port: str) -> None:
-    """実行中スロットを確定し、再起動ガード時間まで待つ。"""
+def wait_running(port, target, expected, pending):
+    """再起動や周辺基板の立ち上がりを待ち、稼働側と同じ照会の帰還を検証する。"""
+    deadline = time.monotonic() + 15
+    reason = "FWVR timeout"
+    while time.monotonic() < deadline:
+        try:
+            slot, masks, entries = vr.read_response(port, timeout=1)
+        except TimeoutError:
+            continue
+        if slot != target or entries[target] != expected or not masks & (1 << target):
+            raise RuntimeError(f"起動先またはFW不一致 slot={slot} expected={target}")
+        if not masks & vr.EXTENDED:
+            raise RuntimeError("周辺起動照合に未対応のMainです")
+        required = vr.PENDING if pending else vr.CONFIRMED
+        if masks & (vr.PENDING | vr.CONFIRMED) != required:
+            raise RuntimeError(f"起動状態不一致 masks={masks:04x}")
+        if not pending and not masks & (0x100 << target):
+            raise RuntimeError("確定済みスロットの検証失敗")
+        if masks & vr.READY and masks & 0x3c3c == 0x3c3c:
+            return
+        reason = f"周辺起動未完了 masks={masks:04x}"
+        time.sleep(.2)
+    raise TimeoutError(reason)
+
+
+def confirm_running_slot(port, target, expected):
+    """仮起動先が一致し、周辺4枚が応答した場合だけ確定し、再起動後も照合する。"""
+    wait_running(port, target, expected, True)
     confirm = serial.Serial(port, UART_BAUD, timeout=0.05)
     try:
         confirm.reset_input_buffer()
@@ -66,6 +97,7 @@ def confirm_running_slot(port: str) -> None:
     finally:
         confirm.close()
     time.sleep(2.0)
+    wait_running(port, target, expected, False)
 
 
 class MainBootloader:
@@ -151,6 +183,28 @@ def validate_image(image: bytes, slot: int) -> None:
 
 
 def update(port: str, slot_a: Path, slot_b: Path) -> None:
+    update_images(port, (slot_a.read_bytes(), slot_b.read_bytes()))
+
+
+def update_images(port, images):
+    for slot, image in enumerate(images):
+        validate_image(image, slot)
+    identities = [vr.identity(image) for image in images]
+    current, masks, entries = vr.read_response(port)
+    if current not in (0, 1):
+        raise RuntimeError("稼働スロット不明")
+    if masks & vr.PENDING:
+        confirm_running_slot(port, current, identities[current])
+        return
+    if not masks & (1 << current) or not masks & (0x100 << current):
+        raise RuntimeError("確定済み起動元を照合できません")
+    if masks & vr.EXTENDED and not masks & vr.CONFIRMED:
+        raise RuntimeError("起動元が未確定です")
+    if entries[current] == identities[current]:
+        print("Main SAME")
+        return
+    if masks & 0x3c3c != 0x3c3c or (masks & vr.EXTENDED and not masks & vr.READY):
+        raise RuntimeError("更新前に周辺4枚の版を照合できません")
     serial_port = serial.Serial(port, UART_BAUD, timeout=0.1)
     serial_port.reset_input_buffer()
     write_legacy_slow(serial_port, 4)
@@ -161,12 +215,10 @@ def update(port: str, slot_a: Path, slot_b: Path) -> None:
     started = time.monotonic()
     try:
         status, target, _, valid_mask, generation = boot.request(MSG_INFO)
-        if status != 0 or target not in (0, 1):
+        if status != 0 or target != (current ^ 1) or not valid_mask & (1 << current):
             raise RuntimeError(f"INFO failed status={status} target={target}")
-        image_path = slot_a if target == 0 else slot_b
-        image = image_path.read_bytes()
-        validate_image(image, target)
-        image_crc = crc32c(image)
+        image = images[target]
+        image_crc = identities[target][1]
         print(f"stage=begin target={'AB'[target]} valid_mask=0x{valid_mask:02X} generation={generation}", flush=True)
         result = boot.request(MSG_BEGIN, bytes((target, 0, 0, 0)) + struct.pack("<II", len(image), image_crc), timeout=15.0)
         if result[0] != 0:
@@ -190,9 +242,8 @@ def update(port: str, slot_a: Path, slot_b: Path) -> None:
     finally:
         boot.close()
 
-    # ブートローダーの2スロットCRC検証完了後にCONFIRMを要求する。
     time.sleep(2.0)
-    confirm_running_slot(port)
+    confirm_running_slot(port, target, identities[target])
     elapsed = time.monotonic() - started
     print(f"MAIN_AB_UPDATE_OK slot={'AB'[target]} size={len(image)} crc32c=0x{image_crc:08X} elapsed={elapsed:.3f}s", flush=True)
 
@@ -204,12 +255,17 @@ def main() -> None:
     parser.add_argument("--port", default="/dev/serial0")
     parser.add_argument("--confirm-only", action="store_true")
     args = parser.parse_args()
+    if args.slot_a is None or args.slot_b is None:
+        parser.error("--slot-a and --slot-b are required")
     if args.confirm_only:
-        confirm_running_slot(args.port)
+        slot, _, _ = vr.read_response(args.port)
+        if slot not in (0, 1):
+            parser.error("稼働スロット不明")
+        image = (args.slot_a, args.slot_b)[slot].read_bytes()
+        validate_image(image, slot)
+        confirm_running_slot(args.port, slot, vr.identity(image))
         print("MAIN_AB_CONFIRM_OK", flush=True)
         return
-    if args.slot_a is None or args.slot_b is None:
-        parser.error("--slot-a and --slot-b are required unless --confirm-only is used")
     update(args.port, args.slot_a, args.slot_b)
 
 
