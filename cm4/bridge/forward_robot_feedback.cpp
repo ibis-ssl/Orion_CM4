@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -165,7 +166,23 @@ int main(int argc, char * argv[])
       printf("measure unicast : %s:%d enabled=%d\n", target, 51000 + machine_number, uni_enabled);
     }
   }
+  // 送信直前の CLOCK_MONOTONIC と 128B を FEEDBACK_TS_LOG のファイルへ記す。
+  // PC 側の受信時刻と同一ペイロードで突き合わせ、停滞が CM4 内（UART/G474）か無線区間かを切り分ける。
+  FILE * ts_log = nullptr;
+  if (const char * path = std::getenv("FEEDBACK_TS_LOG")) {
+    if (*path) ts_log = fopen(path, "w");
+  }
+  unsigned ts_count = 0;
   auto send_uni = [&](const void * data, size_t len) {
+    if (ts_log && len == 128) {
+      struct timespec ts;
+      clock_gettime(CLOCK_MONOTONIC, &ts);
+      fprintf(ts_log, "%lld,", (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec);
+      const uint8_t * b = static_cast<const uint8_t *>(data);
+      for (size_t i = 0; i < len; ++i) fprintf(ts_log, "%02x", b[i]);
+      fputc('\n', ts_log);
+      if (++ts_count % 64 == 0) fflush(ts_log);
+    }
     if (uni_enabled) sendto(sock, data, len, 0, (struct sockaddr *)&uni_addr, sizeof(uni_addr));
   };
 
