@@ -836,3 +836,7 @@ SSL TrackerWrapperPacketを受信し、指令速度・Main推定・Trackerの速
 実機（8番機、向き 90° の直線 x、同じ電池で旧バイナリと比較）で、経路側の予測位置を機体座標にそろえると、行き過ぎは中央値 1.1 → 0 cm に減るが、5 cm 収束が 0.99 → 1.23 s、最大速度が 1.59 → 1.44 m/s に落ちた（bag `rosbag2_2026_12_21-02_00_50` と `-01_57_23`）。左右 220 ms は経路側が一律 100 ms のときに合わせた値なので、`--path-predict-body` として既定は無効（従来どおり）にした。
 
 実機（8番機、`aece6b6`）で `--path-corner-brake` を A/B した結果、角（`bench_corner`、経路逸脱の最大 20.4 → 22.2 cm）でも 8 の字（横ずれ最大 10.9 → 12.4 cm）でも効果は見えなかった。8 の字で crane が送った経路はすべて 2 頂点（途中の頂点なし、`corner_limited` 0 フレーム）で、角でも途中の頂点を含むのは指令の約 17 % だけだった。CM4 の角の処理が働く場面がほとんどない。既定は無効のまま。詳細は crane の `docs/logs/2026-12-21_orion8-path-inertia.md`。
+
+## 2026-12-21 8番機: 制動曲線の遅れの見込みを採用
+
+`--path-brake-lag-ms 100`（env `ORION_CM4_PATH_BRAKE_LAG_MS=100`）を 8番機で常に有効にした。crane の `bench_mixed_auto` で停止点の行き過ぎ 7 → 1.8 cm（1 周 +2 %）、8の字は τ = 150 ms でローブ時間 −6 %、`bench_corner` は 5 cm 収束 1.18 → 1.43 s（+21 %）。詳細は crane の `docs/logs/2026-12-21_orion8-path-inertia.md`。
