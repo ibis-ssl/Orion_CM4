@@ -12,13 +12,27 @@ peer, _, local, _ = os.environ['SSH_CONNECTION'].split()
 machine = int(sys.argv[1])
 group = '224.5.20.' + str(100 + machine)
 inputs = []
-for port in (50100 + machine, 50400 + machine):
-    rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    rx.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    rx.bind((group, port))
-    rx.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
-                  socket.inet_aton(group) + socket.inet_aton(local))
-    inputs.append(rx)
+# 駆動状態 (50400) は multicast のまま
+rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+rx.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+rx.bind((group, 50400 + machine))
+rx.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+              socket.inet_aton(group) + socket.inet_aton(local))
+inputs.append(rx)
+# feedback は購読 unicast。この中継は CM4 と同じ SBC 上で動くので loopback で購読する
+# (specs/common/feedback_subscription.md)。パケットは SUBSCRIBE_SYNC 0xAB 0x5B + CRC + v1 + ttl + 0。
+def subscribe_packet(ttl):
+    body = bytes((1, ttl, 0))
+    crc = 0
+    for v in body:
+        crc ^= v
+        for _ in range(8):
+            crc = ((crc << 1) ^ 7) & 255 if crc & 128 else (crc << 1) & 255
+    return b'\\xab\\x5b' + bytes((crc,)) + body
+fb = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+fb.bind(('127.0.0.1', 0))
+inputs.append(fb)
+next_sub = 0
 tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 tx.bind((local, 0))
 tx.connect((peer, int(sys.argv[2])))
@@ -28,6 +42,9 @@ expires = time.monotonic() + 5
 active = False
 batch = bytearray()
 while time.monotonic() < expires:
+    if time.monotonic() >= next_sub:
+        fb.sendto(subscribe_packet(5), ('127.0.0.1', 12360))
+        next_sub = time.monotonic() + 1
     timeout = max(0, deadline - time.monotonic()) if batch else .25
     for s in select.select([0, tx, *inputs], [], [], timeout)[0]:
         if s == 0:
@@ -38,7 +55,7 @@ while time.monotonic() < expires:
                 expires = time.monotonic() + 5
             continue
         data, source = s.recvfrom(2048)
-        if active and source[0] == local and len(data) in (8, 12, 24, 48, 128):
+        if active and source[0] in (local, '127.0.0.1') and len(data) in (8, 12, 24, 48, 128):
             if not batch:
                 deadline = time.monotonic() + .002
             batch.append(len(data))

@@ -1,5 +1,6 @@
 // STM32の帰還にAtlasの移動推定を加え、無線と同一SBCの指令プロセスへ
 // loopback unicast で渡すブリッジを担当する。
+// 外部 (crane・ツール) へは、購読パケットを送った相手にだけ unicast で配る。
 //
 // UART の読み手はこのプロセスだけにする。ai_cmd_v2.out が位置制御ループを
 // 閉じるために feedback を必要とするが、/dev/serial0 の読み手を 2 プロセスに
@@ -23,7 +24,10 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <time.h>
+
 #include "feedback_stream.h"
+#include "feedback_subscribers.h"
 #include "atlas_odometry.h"
 
 // CM4のprimary UARTを示す安定名。現在はPL011 (/dev/ttyAMA0) に割り当てる。
@@ -129,7 +133,7 @@ int main(int argc, char * argv[])
   sock = socket(AF_INET, SOCK_DGRAM, 0);
 
   addr.sin_family = AF_INET;
-  addr.sin_port = htons(50000 + machine_number);
+  addr.sin_port = htons(50000 + machine_number);  // 診断/駆動状態 (status_addr) の multicast 宛先の元
   addr.sin_addr.s_addr = inet_addr(multicast_ip);
 
   ipaddr = inet_addr(machine_ip);
@@ -149,23 +153,71 @@ int main(int argc, char * argv[])
   loopback_addr.sin_addr.s_addr = inet_addr("127.0.0.1");
   printf("loopback : 127.0.0.1:%d (ai_cmd_v2.out の位置制御ループ用)\n", 50000 + machine_number);
 
+  // feedback は購読者への unicast で配る (specs/common/feedback_subscription.md)。
+  // 購読パケット (6B) を受けるポートは全機体共通で、受信者が自分の送信元 ip:port を登録する。
+  // multicast は診断・駆動状態 (status_addr) にだけ使う。
+  const int sub_port = orion::kFeedbackSubDefaultPort;
+  int sub_sock = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+  {
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(sub_port);
+    sa.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (sub_sock < 0 || bind(sub_sock, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+      perror("subscribe socket");
+      return 1;
+    }
+  }
+  printf("subscribe : 0.0.0.0:%d (feedback は購読者へ unicast)\n", sub_port);
+  orion::FeedbackSubscribers subscribers;
+  auto mono_s = []() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
+  };
+  // 購読パケットを吸い出して購読者を更新し、期限切れを落とす。
+  auto poll_subscribers = [&]() {
+    uint8_t sbuf[64];
+    const double now = mono_s();
+    while (true) {
+      struct sockaddr_in from;
+      socklen_t flen = sizeof(from);
+      const ssize_t n = recvfrom(sub_sock, sbuf, sizeof(sbuf), MSG_DONTWAIT, (struct sockaddr *)&from, &flen);
+      if (n < 0) break;
+      subscribers.handle(sbuf, static_cast<size_t>(n), from.sin_addr.s_addr, from.sin_port, now);
+    }
+    subscribers.expire(now);
+  };
+  auto send_subscribers = [&](const void * data, size_t len) {
+    for (const auto & e : subscribers.entries()) {
+      struct sockaddr_in dst;
+      memset(&dst, 0, sizeof(dst));
+      dst.sin_family = AF_INET;
+      dst.sin_addr.s_addr = e.addr_be;
+      dst.sin_port = e.port_be;
+      sendto(sock, data, len, 0, (struct sockaddr *)&dst, sizeof(dst));
+    }
+  };
+
   sockaddr_in status_addr = addr;
   status_addr.sin_port = htons(50300 + machine_number);  // 50400 + 機体番号
   FeedbackStream stream;
   AtlasOdometry odometry;
   while (true) {
     size_t n = serial.read_some(boost::asio::buffer(buf, sizeof(buf)));
+    poll_subscribers();
     for (size_t i = 0; i < n; ++i) {
       stream.feed(static_cast<uint8_t>(buf[i]), [&](const uint8_t * frame) {
         if (frame[1] == FEEDBACK_SYNC1_4WS) {
           uint8_t local[128], wire[128], diag[12];
           odometry.update(frame,local,wire,diag);
           sendto(sock, local, sizeof local, 0, (struct sockaddr *)&loopback_addr, sizeof(loopback_addr));
-          sendto(sock, wire, sizeof wire, 0, (struct sockaddr *)&addr, sizeof(addr));
+          send_subscribers(wire, sizeof wire);
           sendto(sock, diag, sizeof diag, 0, (struct sockaddr *)&status_addr, sizeof(status_addr));
           return;
         }
-        sendto(sock, frame, PACKET_SIZE, 0, (struct sockaddr *)&addr, sizeof(addr));
+        send_subscribers(frame, PACKET_SIZE);
         sendto(sock, frame, PACKET_SIZE, 0, (struct sockaddr *)&loopback_addr, sizeof(loopback_addr));
       }, [&](const uint8_t * frame) {
         if (frame[1] == 0xef) { odometry.prefix(frame); return; }

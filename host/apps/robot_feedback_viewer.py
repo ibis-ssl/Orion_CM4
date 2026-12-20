@@ -15,8 +15,10 @@ from host.lib.feedback.receiver import (
     MACHINE_TYPES,
     RECEIVE_BUFFER_SIZE,
     decode_feedback_packet,
-    multicast_endpoint,
-    open_multicast_socket,
+    SUBSCRIBE_RENEW_S,
+    open_feedback_socket,
+    send_subscribe,
+    subscribe_endpoint,
     resolve_feedback_interface_ip,
 )
 
@@ -354,20 +356,24 @@ class FeedbackWindow(QWidget):
             for label in motor.values():
                 label.setText("-")
 
-        group, port = multicast_endpoint(machine_no)
+        group, port = subscribe_endpoint(machine_no)
         interface_desc = f"{self.interface_ip} (auto)" if interface_selection.lower() == "auto" else self.interface_ip
         self.connection_label.setText(f"機体{machine_no}: {group}:{port} / interface {interface_desc} / {machine_type}")
         self.signals.status_ready.emit("connecting")
         threading.Thread(target=self.receive_loop, args=(connection_id, machine_no, self.interface_ip, machine_type), daemon=True).start()
 
     def receive_loop(self, connection_id: int, machine_no: int, interface_ip: str, machine_type: str) -> None:
-        group, port = multicast_endpoint(machine_no)
+        group, port = subscribe_endpoint(machine_no)
         sock = None
         try:
-            sock = open_multicast_socket(group, port, interface_ip)
-            sock.settimeout(DEFAULT_RECEIVE_TIMEOUT)
-            self.signals.status_ready.emit(f"listening {group}:{port}")
+            sock = open_feedback_socket(interface_ip)
+            sock.settimeout(min(DEFAULT_RECEIVE_TIMEOUT, SUBSCRIBE_RENEW_S))
+            self.signals.status_ready.emit(f"subscribing {group}:{port}")
+            next_renew = 0.0
             while self.running and connection_id == self.connection_id:
+                if time.monotonic() >= next_renew:
+                    send_subscribe(sock, machine_no)
+                    next_renew = time.monotonic() + SUBSCRIBE_RENEW_S
                 try:
                     payload, _sender = sock.recvfrom(RECEIVE_BUFFER_SIZE)
                 except socket.timeout:
@@ -393,6 +399,7 @@ class FeedbackWindow(QWidget):
                 self.signals.status_ready.emit(f"receive error: {exc}")
         finally:
             if sock is not None:
+                send_subscribe(sock, machine_no, 0)
                 sock.close()
 
     def on_packet_ready(self, connection_id: int, packet: RobotFeedbackPacket, received_at: float) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import socket
 import struct
+import time
 from collections.abc import Iterator
 from dataclasses import asdict
 
@@ -26,8 +27,56 @@ FeedbackPacket = RobotFeedbackPacket
 
 
 def multicast_endpoint(machine_no: int) -> tuple[str, int]:
+    """駆動状態など、feedback 以外の multicast 用。feedback は購読 unicast に移った。"""
     cm4_ip_last_octet = CM4_IP_OFFSET + machine_no
     return f"224.5.20.{cm4_ip_last_octet}", 50000 + cm4_ip_last_octet
+
+
+# feedback の購読 (specs/common/feedback_subscription.md)
+SUBSCRIBE_PORT = 12360
+SUBSCRIBE_SYNC = bytes((0xAB, 0x5B))
+SUBSCRIBE_VERSION = 1
+SUBSCRIBE_TTL_S = 5
+SUBSCRIBE_RENEW_S = 1.0
+
+
+def build_subscribe_packet(ttl_s: int = SUBSCRIBE_TTL_S) -> bytes:
+    """購読パケット(6B)。ttl_s=0 は購読解除。"""
+    if not 0 <= ttl_s <= 60:
+        raise ValueError("ttl_s must be 0..60")
+    body = bytes((SUBSCRIBE_VERSION, ttl_s, 0))
+    return SUBSCRIBE_SYNC + bytes((calc_feedback_crc8_bytes(body),)) + body
+
+
+def calc_feedback_crc8_bytes(data: bytes) -> int:
+    crc = 0
+    for value in data:
+        crc ^= value
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x07) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
+    return crc
+
+
+def subscribe_endpoint(machine_no: int) -> tuple[str, int]:
+    return f"192.168.20.{CM4_IP_OFFSET + machine_no}", SUBSCRIBE_PORT
+
+
+def open_feedback_socket(interface_ip: str) -> socket.socket:
+    """購読 unicast の受信ソケット。送信元ポートが返送先になるので同じソケットで購読も送る。"""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    try:
+        sock.bind((interface_ip, 0))
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
+def send_subscribe(sock: socket.socket, machine_no: int, ttl_s: int = SUBSCRIBE_TTL_S) -> None:
+    try:
+        sock.sendto(build_subscribe_packet(ttl_s), subscribe_endpoint(machine_no))
+    except OSError:
+        pass  # 経路が無い間は次の更新で再試行する
 
 
 def resolve_feedback_interface_ip(machine_no: int, explicit_ip: str | None = None) -> str:
@@ -66,9 +115,33 @@ def open_multicast_socket(group: str, port: int, interface_ip: str) -> socket.so
     return sock
 
 
-def iter_feedback_packets(sock: socket.socket) -> Iterator[bytes]:
+def iter_feedback_packets(
+    sock: socket.socket, machine_no: int | None = None, timeout_s: float = 0.0
+) -> Iterator[bytes]:
+    """128B を取り出す。machine_no があれば購読を SUBSCRIBE_RENEW_S ごとに更新する。
+
+    timeout_s > 0 のとき、その時間パケットが来なければ socket.timeout を送出する。
+    """
+    if machine_no is None:
+        while True:
+            payload, _sender = sock.recvfrom(RECEIVE_BUFFER_SIZE)
+            if len(payload) == PACKET_SIZE:
+                yield payload
+    sock.settimeout(SUBSCRIBE_RENEW_S)
+    next_renew = 0.0
+    last_rx = time.monotonic()
     while True:
-        payload, _sender = sock.recvfrom(RECEIVE_BUFFER_SIZE)
+        now = time.monotonic()
+        if now >= next_renew:
+            send_subscribe(sock, machine_no)
+            next_renew = now + SUBSCRIBE_RENEW_S
+        try:
+            payload, _sender = sock.recvfrom(RECEIVE_BUFFER_SIZE)
+        except socket.timeout:
+            if timeout_s > 0 and time.monotonic() - last_rx >= timeout_s:
+                raise
+            continue
+        last_rx = time.monotonic()
         if len(payload) == PACKET_SIZE:
             yield payload
 

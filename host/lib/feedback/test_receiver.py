@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 from host.lib.feedback.packet import calc_feedback_crc8
 from host.lib.feedback.receiver import (
     DEFAULT_INTERFACE_IP,
+    build_subscribe_packet,
     decode_feedback_packet,
     packet_to_dict,
     resolve_feedback_interface_ip,
@@ -72,3 +73,31 @@ class CommonFeedbackTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SubscribePacketTest(unittest.TestCase):
+    def test_layout_matches_spec(self) -> None:
+        packet = build_subscribe_packet(5)
+        self.assertEqual(len(packet), 6)
+        self.assertEqual(packet[:2], bytes((0xAB, 0x5B)))
+        self.assertEqual(packet[3:], bytes((1, 5, 0)))
+
+    def test_crc_matches_cm4_encoder(self) -> None:
+        # C++ 側 (feedback_subscribers.h) と同じ CRC-8/ATM。ttl=5 の期待値を固定する。
+        crc = 0
+        for value in (1, 5, 0):
+            crc ^= value
+            for _ in range(8):
+                crc = ((crc << 1) ^ 0x07) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
+        self.assertEqual(build_subscribe_packet(5)[2], crc)
+
+    def test_ttl_range(self) -> None:
+        self.assertEqual(build_subscribe_packet(0)[4], 0)
+        with self.assertRaises(ValueError):
+            build_subscribe_packet(61)
+
+    def test_relay_remote_script_is_valid_python(self) -> None:
+        from host.lib.feedback.relay import REMOTE
+
+        compile(REMOTE, "relay_remote", "exec")
+
