@@ -51,6 +51,10 @@ def start_control():
     # 経路追従は既定で無効。ORION_CM4_PATH_FOLLOW=1 の機体だけ有効にする。
     if os.environ.get("ORION_CM4_PATH_FOLLOW") == "1":
         command.append("--path-follow")
+    # 速度指令から位置に反映されるまでの遅れの補償 [ms]。未設定・0 で無効。
+    latency_comp_ms = os.environ.get("ORION_CM4_LATENCY_COMP_MS")
+    if latency_comp_ms:
+        command.extend(["--latency-comp-ms", latency_comp_ms])
     subprocess.Popen(command)
 
     executable_path = os.path.join(bin_dir, "robot_feedback.out")
