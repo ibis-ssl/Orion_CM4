@@ -63,10 +63,61 @@ PositionControllerOutput stopped(PositionControllerReason reason, bool stop_emer
 constexpr float kGainEpsilon = 1e-6f;
 
 // 範囲外（負・NaN・大きすぎ）の設定は 0..kMaxLatencyCompS に丸める。否定形は NaN を弾くため。
-float effectiveLatencyComp(const PositionControllerConfig & config)
+float clampLatency(float tau)
 {
-  if (!(config.latency_comp_s > 0.f)) return 0.f;
-  return std::min(config.latency_comp_s, kMaxLatencyCompS);
+  if (!(tau > 0.f)) return 0.f;
+  return std::min(tau, kMaxLatencyCompS);
+}
+
+// 経路方向（既定の補償）の遅れ。
+float effectiveLatencyComp(const PositionControllerConfig & config) { return clampLatency(config.latency_comp_s); }
+
+// 直交方向の遅れ。未指定（負・NaN）は経路方向と同じ。
+float effectiveLatencyCompCross(const PositionControllerConfig & config)
+{
+  if (!(config.latency_comp_cross_s >= 0.f)) return effectiveLatencyComp(config);
+  return clampLatency(config.latency_comp_cross_s);
+}
+
+// 履歴のどちらかの方向で補償するか。
+bool latencyCompEnabled(const PositionControllerConfig & config)
+{
+  return effectiveLatencyComp(config) > 0.f || effectiveLatencyCompCross(config) > 0.f;
+}
+
+// 直交方向の P ゲイン。未指定（0 以下・NaN）は position_gain と同じ。
+float effectiveCrossGain(const PositionControllerConfig & config)
+{
+  return (config.position_gain_cross > 0.f) ? config.position_gain_cross : config.position_gain;
+}
+
+// [now - tau, now] に出した速度指令の移動量。各点の指令は次の点の時刻まで（最後の点は now まで）保持される。
+void integrateRecentCommands(const PositionControllerState & state, uint64_t now_ms, float tau, double out[2])
+{
+  out[0] = 0.0;
+  out[1] = 0.0;
+  if (tau <= 0.f || state.history_count == 0) return;
+  const double window_start = static_cast<double>(now_ms) - static_cast<double>(tau) * 1000.0;
+  for (int n = 0; n < state.history_count; ++n) {
+    const int i = (state.history_head - state.history_count + n + 2 * kCommandHistorySize) % kCommandHistorySize;
+    const double t0 = static_cast<double>(state.history_time_ms[i]);
+    double t1 = static_cast<double>(now_ms);
+    if (n + 1 < state.history_count) {
+      t1 = static_cast<double>(state.history_time_ms[(i + 1) % kCommandHistorySize]);
+    }
+    const double a = std::max(t0, window_start);
+    const double b = std::min(t1, static_cast<double>(now_ms));
+    if (b <= a) continue;
+    out[0] += static_cast<double>(state.history_vx[i]) * (b - a) * 1e-3;
+    out[1] += static_cast<double>(state.history_vy[i]) * (b - a) * 1e-3;
+  }
+}
+
+// 単位ベクトルとして使える方向か（NaN・ゼロ・大きく外れた長さを弾く）。
+bool isUnitDirection(const float d[2])
+{
+  const float n = std::hypot(d[0], d[1]);
+  return std::isfinite(n) && std::fabs(n - 1.f) < 0.05f;
 }
 
 void clearCommandHistory(PositionControllerState * state)
@@ -109,29 +160,33 @@ void predictPosition(
 {
   predicted[0] = current_pos[0];
   predicted[1] = current_pos[1];
-  const float tau = effectiveLatencyComp(config);
-  if (tau <= 0.f || state.history_count == 0) return;
+  double d[2];
+  integrateRecentCommands(state, now_ms, effectiveLatencyComp(config), d);
+  predicted[0] += static_cast<float>(d[0]);
+  predicted[1] += static_cast<float>(d[1]);
+}
 
-  // 各点の指令は次の点の時刻まで（最後の点は now まで）保持されたとみなし、
-  // [now - τ, now] と重なる部分だけを積分する。
-  const double window_start = static_cast<double>(now_ms) - static_cast<double>(tau) * 1000.0;
-  double dx = 0.0;
-  double dy = 0.0;
-  for (int n = 0; n < state.history_count; ++n) {
-    const int i = (state.history_head - state.history_count + n + 2 * kCommandHistorySize) % kCommandHistorySize;
-    const double t0 = static_cast<double>(state.history_time_ms[i]);
-    double t1 = static_cast<double>(now_ms);
-    if (n + 1 < state.history_count) {
-      t1 = static_cast<double>(state.history_time_ms[(i + 1) % kCommandHistorySize]);
-    }
-    const double a = std::max(t0, window_start);
-    const double b = std::min(t1, static_cast<double>(now_ms));
-    if (b <= a) continue;
-    dx += static_cast<double>(state.history_vx[i]) * (b - a) * 1e-3;
-    dy += static_cast<double>(state.history_vy[i]) * (b - a) * 1e-3;
+void predictPositionInPathFrame(
+  const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2], uint64_t now_ms,
+  const float direction[2], float predicted[2])
+{
+  const float tau_along = effectiveLatencyComp(config);
+  const float tau_cross = effectiveLatencyCompCross(config);
+  if (tau_along == tau_cross || !isUnitDirection(direction)) {
+    predictPosition(state, config, current_pos, now_ms, predicted);
+    return;
   }
-  predicted[0] += static_cast<float>(dx);
-  predicted[1] += static_cast<float>(dy);
+  // 経路方向の移動量は tau_along、直交方向の移動量は tau_cross の窓で積分する。
+  double d_along_window[2];
+  double d_cross_window[2];
+  integrateRecentCommands(state, now_ms, tau_along, d_along_window);
+  integrateRecentCommands(state, now_ms, tau_cross, d_cross_window);
+  const double ex = direction[0];
+  const double ey = direction[1];
+  const double along = d_along_window[0] * ex + d_along_window[1] * ey;
+  const double cross_dot = d_cross_window[0] * ex + d_cross_window[1] * ey;
+  predicted[0] = current_pos[0] + static_cast<float>(along * ex + (d_cross_window[0] - cross_dot * ex));
+  predicted[1] = current_pos[1] + static_cast<float>(along * ey + (d_cross_window[1] - cross_dot * ey));
 }
 
 bool isCommandStale(bool has_command, uint64_t command_time_ms, uint64_t now_ms, const PositionControllerConfig & config)
@@ -173,7 +228,11 @@ PositionControllerOutput computePositionControl(
   // 遅延補償: P 項と制動エンベロープは予測位置からの誤差で計算する。到達判定と積分は実位置のまま。
   // （予測位置で到達判定すると、走行中に予測が目標へ入った時点で速度 0 になり手前で止まる。）
   float predicted_pos[2];
-  predictPosition(*state, config, input.current_pos, input.now_ms, predicted_pos);
+  if (input.has_path_direction) {
+    predictPositionInPathFrame(*state, config, input.current_pos, input.now_ms, input.path_direction, predicted_pos);
+  } else {
+    predictPosition(*state, config, input.current_pos, input.now_ms, predicted_pos);
+  }
   const float p_error_x = input.target_global_pos[0] - predicted_pos[0];
   const float p_error_y = input.target_global_pos[1] - predicted_pos[1];
   const float p_error_norm = std::hypot(p_error_x, p_error_y);
@@ -231,8 +290,21 @@ PositionControllerOutput computePositionControl(
   const float d_term_x = -config.derivative_gain * state->measured_velocity[0];
   const float d_term_y = -config.derivative_gain * state->measured_velocity[1];
 
-  float vx = config.position_gain * p_error_x + i_term_x + d_term_x + ff_x;
-  float vy = config.position_gain * p_error_y + i_term_y + d_term_y + ff_y;
+  float p_term_x = config.position_gain * p_error_x;
+  float p_term_y = config.position_gain * p_error_y;
+  const float cross_gain = effectiveCrossGain(config);
+  if (input.has_path_direction && cross_gain != config.position_gain && isUnitDirection(input.path_direction)) {
+    // 経路方向は position_gain、直交方向は position_gain_cross で P 項を作る。
+    const float ex = input.path_direction[0];
+    const float ey = input.path_direction[1];
+    const float along = p_error_x * ex + p_error_y * ey;
+    const float cross_x = p_error_x - along * ex;
+    const float cross_y = p_error_y - along * ey;
+    p_term_x = config.position_gain * along * ex + cross_gain * cross_x;
+    p_term_y = config.position_gain * along * ey + cross_gain * cross_y;
+  }
+  float vx = p_term_x + i_term_x + d_term_x + ff_x;
+  float vy = p_term_y + i_term_y + d_term_y + ff_y;
 
   const float max_velocity = std::max(0.f, input.linear_velocity_limit);
   const float braking_limit = std::sqrt(ff_norm * ff_norm + 2.f * std::max(0.f, config.deceleration) * p_error_norm);
@@ -251,7 +323,7 @@ PositionControllerOutput computePositionControl(
     clampNorm(state->integral[0], state->integral[1], max_integral);
   }
 
-  if (effectiveLatencyComp(config) > 0.f) {
+  if (latencyCompEnabled(config)) {
     recordCommand(state, input.now_ms, vx, vy);
   } else {
     clearCommandHistory(state);

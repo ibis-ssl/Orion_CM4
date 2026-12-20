@@ -132,6 +132,8 @@ struct PathFollowResult
   float terminal_velocity_xy[2] = {0.f, 0.f};
   float terminal_velocity = 0.f;
   float linear_velocity_limit = 0.f;
+  // 射影した点がある区間の進行方向（単位ベクトル）。経路方向と直交方向を分ける制御に使う。
+  float direction[2] = {0.f, 0.f};
   // 射影した点から経路の終点までの長さ [m]。
   float path_remaining = 0.f;
   // 角（または停止点・終点）の上限が速度の上限を `linear_velocity_limit` より下げている。

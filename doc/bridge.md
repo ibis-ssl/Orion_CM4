@@ -29,6 +29,7 @@
 | `--debug` | UART送信せずバイナリを表示 |
 | `--passthrough` | 位置制御せず転送。mode 4の診断では`--debug`を併用 |
 | `--latency-comp-ms <ms>` | 速度指令から位置に反映されるまでの遅れの補償。既定 0 で無効。詳細は[位置制御](position_control.md#遅延補償) |
+| `--latency-comp-cross-ms <ms>` / `--kp-cross <gain>` | 経路追従中の直交方向の遅れの補償と P ゲイン。既定は経路方向と同じ。詳細は[位置制御](position_control.md#経路座標での分離経路追従中) |
 | `--path-follow` | mode 4 の経路（`PATH_*`）で目標点と通過速度を決める。既定は無効で、無効のときは受けた指令のサブゴールを使い、`PATH_VALID=1` なら診断の `path_rejected` が立つ。詳細は[位置制御](position_control.md#経路追従) |
 
 `--kp`、`--decel`、`--tolerance`は起動時の位置制御定数を指定する。計算と既定値は[位置制御](position_control.md)、安全停止のタイムアウト指定は[共通仕様](../specs/common/safety_stop.md)を参照する。不明な引数や値の欠落では起動しない。全引数は`-h`で確認する。

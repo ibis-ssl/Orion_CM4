@@ -30,6 +30,8 @@ crane は位置指令（mode 4）を送り、CM4 が位置制御ループを閉�
 | `derivative_gain`（kd） | 0 | 設定パケット |
 | `deceleration` | 3.0 m/s² | `--decel`、設定パケット |
 | `position_tolerance` | 0.01 m | `--tolerance`、設定パケット |
+| `latency_comp_cross_s` | `latency_comp_s` と同じ | `--latency-comp-cross-ms`（経路追従中のみ。起動時のみ。環境変数 `ORION_CM4_LATENCY_COMP_CROSS_MS`） |
+| `position_gain_cross` | `position_gain` と同じ | `--kp-cross`（経路追従中のみ。起動時のみ。環境変数 `ORION_CM4_KP_CROSS`） |
 | `latency_comp_s` | 0（無効） | `--latency-comp-ms`（起動時のみ。設定パケットでは変わらない）。実機は環境変数 `ORION_CM4_LATENCY_COMP_MS` |
 | `integral_velocity_limit` | 0.5 m/s | 変更不可 |
 
@@ -62,6 +64,15 @@ v = clampNorm(v, min(linear_velocity_limit, 制動エンベロープ))
 - 経路追従へも同じ予測位置を渡す（`predictPosition()`）。
 - 範囲は 0〜0.4 s。範囲外（負・NaN）は 0 とみなす。
 - 位置 `current_pos`（G474 の `vision_based_position`）は、Vision の遅れ分の odom 移動量が加算済み。Vision の遅れ（約 110 ms）はここで補償されており、`latency_comp_s` が打ち消すのは指令から実速度に反映されるまでの残りの遅れである。Tracker 速度で測った制動の遅れ（0.2〜0.28 s）をそのまま入れてはならない（Vision の遅れの二重補償になる）。
+
+### 経路座標での分離（経路追従中）
+
+経路追従で目標点を決めたときは、経路の進行方向（`PathFollowResult::direction`）を制御器へ渡し、経路方向と、経路に直交する方向を分けて扱える。
+
+- **遅れ:** 直交方向は応答が遅い（8番機の実測で経路方向より約 100 ms 遅い）ので、予測位置の積分窓を方向別にする。経路方向は `latency_comp_s`、直交方向は `latency_comp_cross_s`（既定は経路方向と同じ）。
+- **ゲイン:** P 項の直交成分に `position_gain_cross`（既定は `position_gain` と同じ）を使う。
+- 経路を使わないとき（方向が無いとき）は従来どおり方向を分けない。直交方向の設定が既定なら出力は変わらない。
+- 経路追従の射影には経路方向の遅れで補償した位置を使う（目標点が経路上にあるので、直交方向のずれは制御器の予測位置で見る）。
 
 ### PID
 

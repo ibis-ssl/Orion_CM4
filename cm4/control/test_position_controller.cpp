@@ -989,6 +989,180 @@ static void testPredictPositionIntegratesWindow(void)
   checkClose(predicted[0], 0.25f, 0.02f, "PredictPosition: 窓の重なりだけを積分する");
 }
 
+
+// ---------------------------------------------------------------------------
+// 経路座標での分離（経路方向と直交方向で遅れとゲインを分ける）
+// ---------------------------------------------------------------------------
+
+static void testPathFramePredictionSplitsDelays(void)
+{
+  // (1, 1) m/s を 0.3 s 出した後、経路方向 (1, 0) の遅れ 0.1 s・直交方向の遅れ 0.3 s で予測すると
+  // 経路方向は 0.1 m、直交方向は 0.3 m 進んだ位置になる。
+  PositionControllerConfig cfg;
+  cfg.latency_comp_s = 0.1f;
+  cfg.latency_comp_cross_s = 0.3f;
+  PositionControllerState state;
+  PositionControllerInput in = freshInput();
+  in.target_global_pos[0] = 30.f;
+  in.target_global_pos[1] = 30.f;
+  in.linear_velocity_limit = 1.4142135f;
+  for (int step = 0; step < 300; ++step) {
+    in.now_ms = 1000 + static_cast<uint64_t>(step);
+    in.command_time_ms = in.now_ms;
+    in.feedback_time_ms = in.now_ms;
+    computePositionControl(in, cfg, &state);
+  }
+  const float pos[2] = {0.f, 0.f};
+  const float dir[2] = {1.f, 0.f};
+  float predicted[2];
+  orion::predictPositionInPathFrame(state, cfg, pos, 1000 + 300, dir, predicted);
+  checkClose(predicted[0], 0.1f, 0.01f, "PathFrame: 経路方向は latency_comp_s の窓");
+  checkClose(predicted[1], 0.3f, 0.01f, "PathFrame: 直交方向は latency_comp_cross_s の窓");
+
+  // 方向が単位ベクトルでなければ分けず、等方の予測と同じ
+  const float bad[2] = {0.f, 0.f};
+  float iso[2], fallback[2];
+  orion::predictPosition(state, cfg, pos, 1000 + 300, iso);
+  orion::predictPositionInPathFrame(state, cfg, pos, 1000 + 300, bad, fallback);
+  check(iso[0] == fallback[0] && iso[1] == fallback[1], "PathFrame: 方向が不正なら分けずに等方の予測と同じ");
+}
+
+static void testCrossGainOnlyAffectsCrossComponent(void)
+{
+  PositionControllerConfig cfg;
+  cfg.position_gain = 2.0f;
+  cfg.position_gain_cross = 6.0f;
+  cfg.deceleration = 100.0f;
+  PositionControllerInput in = freshInput();
+  in.target_global_pos[0] = 0.3f;
+  in.target_global_pos[1] = 0.1f;
+  in.linear_velocity_limit = 10.0f;
+  in.has_path_direction = true;
+  in.path_direction[0] = 1.f;
+  in.path_direction[1] = 0.f;
+  const PositionControllerOutput out = computeOnce(in, cfg);
+  checkClose(vx(out), 0.6f, 1e-4f, "CrossGain: 経路方向は position_gain (2.0 x 0.3)");
+  checkClose(vy(out), 0.6f, 1e-4f, "CrossGain: 直交方向は position_gain_cross (6.0 x 0.1)");
+
+  // 経路方向が無いとき（経路を使わないとき）は従来どおり position_gain だけ
+  in.has_path_direction = false;
+  const PositionControllerOutput plain = computeOnce(in, cfg);
+  checkClose(vy(plain), 0.2f, 1e-4f, "CrossGain: 経路方向が無ければ position_gain のまま");
+}
+
+static void testPathFrameDefaultsAreIdentical(void)
+{
+  // 直交方向の設定が既定（未指定）なら、経路方向を渡しても出力は変わらない。
+  PositionControllerConfig cfg;
+  cfg.position_gain = 8.0f;
+  cfg.latency_comp_s = 0.1f;
+  PositionControllerState a, b;
+  PositionControllerInput in = freshInput();
+  in.target_global_pos[0] = 1.3f;
+  in.target_global_pos[1] = 0.05f;
+  in.linear_velocity_limit = 2.0f;
+  bool same = true;
+  for (int step = 0; step < 400; ++step) {
+    in.now_ms = 1000 + static_cast<uint64_t>(step);
+    in.command_time_ms = in.now_ms;
+    in.feedback_time_ms = in.now_ms;
+    in.current_pos[0] = 0.003f * static_cast<float>(step);
+    in.current_pos[1] = 0.0001f * static_cast<float>(step);
+    in.has_path_direction = false;
+    const PositionControllerOutput x = computePositionControl(in, cfg, &a);
+    in.has_path_direction = true;
+    in.path_direction[0] = 1.f;
+    in.path_direction[1] = 0.f;
+    const PositionControllerOutput y = computePositionControl(in, cfg, &b);
+    if (x.polar_velocity_r != y.polar_velocity_r || x.polar_velocity_theta != y.polar_velocity_theta) same = false;
+  }
+  check(same, "PathFrame: 直交方向の設定が既定なら経路方向を渡しても同じ出力");
+}
+
+// 経路方向 x、直交方向 y のロボット。経路方向の指令は along_delay、直交方向の指令は cross_delay だけ遅れ、
+// 加速度上限 a_max で追従する。経路は y=0 の直線（x=2 が終点）、制御器へは実位置を渡す。
+struct CrossRun
+{
+  float max_abs_y = 0.f;      // 走行中の経路からの最大のずれ [m]
+  float settle_s = 1e9f;      // 経路からのずれが 2 cm 以内に入り続ける最初の時刻 [s]
+  int y_zero_crossings = 0;   // y の符号反転の回数（振動の目安）
+  float final_y = 0.f;
+  bool finite = true;
+};
+
+static CrossRun runCrossTrack(const PositionControllerConfig & cfg, float along_delay, float cross_delay, float a_max, float y0)
+{
+  const float dt = 0.001f;
+  const int da = static_cast<int>(along_delay / dt + 0.5f);
+  const int dc = static_cast<int>(cross_delay / dt + 0.5f);
+  float qx[2048] = {}, qy[2048] = {};
+  PositionControllerState state;
+  PositionControllerInput in = freshInput();
+  in.linear_velocity_limit = 2.0f;
+  in.has_path_direction = true;
+  in.path_direction[0] = 1.f;
+  in.path_direction[1] = 0.f;
+  float px = 0.f, py = y0, vxa = 0.f, vya = 0.f;
+  CrossRun run;
+  int inside = 0;
+  float prev_y = py;
+  for (int step = 0; step < 6000; ++step) {
+    // 経路追従と同じく、射影点（x, 0）から 0.3 m 先（終点 x=2 を越えない）を目標にする
+    const float tx = fminf(px + 0.3f, 2.0f);
+    in.target_global_pos[0] = tx;
+    in.target_global_pos[1] = 0.f;
+    in.terminal_velocity_xy[0] = 0.f;
+    in.terminal_velocity_xy[1] = 0.f;
+    in.current_pos[0] = px;
+    in.current_pos[1] = py;
+    in.now_ms = 1000 + static_cast<uint64_t>(step);
+    in.command_time_ms = in.now_ms;
+    in.feedback_time_ms = in.now_ms;
+    const PositionControllerOutput out = computePositionControl(in, cfg, &state);
+    const float cx = out.polar_velocity_r * cosf(out.polar_velocity_theta);
+    const float cy = out.polar_velocity_r * sinf(out.polar_velocity_theta);
+    if (!isfinite(cx) || !isfinite(cy)) run.finite = false;
+    qx[step % 2048] = cx;
+    qy[step % 2048] = cy;
+    const float ax = (step >= da) ? qx[(step - da) % 2048] : 0.f;
+    const float ay = (step >= dc) ? qy[(step - dc) % 2048] : 0.f;
+    const float lim = a_max * dt;
+    vxa += fmaxf(-lim, fminf(lim, ax - vxa));
+    vya += fmaxf(-lim, fminf(lim, ay - vya));
+    px += vxa * dt;
+    py += vya * dt;
+    run.max_abs_y = fmaxf(run.max_abs_y, fabsf(py));
+    if (prev_y * py < 0.f) run.y_zero_crossings++;
+    prev_y = py;
+    if (fabsf(py) <= 0.02f) {
+      if (++inside == 1 && run.settle_s > 1e8f) run.settle_s = step * dt;
+    } else {
+      inside = 0;
+      run.settle_s = 1e9f;
+    }
+  }
+  run.final_y = py;
+  return run;
+}
+
+static void testCrossLatencyReducesCrossTrackOscillation(void)
+{
+  // 直交方向の応答（0.25 s）が経路方向（0.1 s）より遅いロボットで、y に 10 cm ずれた状態から経路へ戻る。
+  PositionControllerConfig same;
+  same.position_gain = 8.0f;
+  same.deceleration = 5.5f;
+  same.latency_comp_s = 0.1f;  // 直交方向も 0.1 s（実際より短い）
+  PositionControllerConfig split = same;
+  split.latency_comp_cross_s = 0.25f;  // 直交方向の実際の遅れに合わせる
+
+  const CrossRun a = runCrossTrack(same, 0.1f, 0.25f, 4.0f, 0.1f);
+  const CrossRun b = runCrossTrack(split, 0.1f, 0.25f, 4.0f, 0.1f);
+  check(a.finite && b.finite, "CrossLatency: 出力が有限");
+  check(a.y_zero_crossings >= 1, "CrossLatency: 直交方向の遅れを補償しないと経路を行き過ぎる（テストの前提）");
+  check(b.y_zero_crossings < a.y_zero_crossings || b.max_abs_y < 0.1f, "CrossLatency: 直交方向の遅れを補償すると行き過ぎが減る");
+  check(b.settle_s < 1e8f && fabsf(b.final_y) < 0.02f, "CrossLatency: 補償ありは経路に収束する");
+}
+
 int main(void)
 {
   printf("position_controller unit test\n");
@@ -1040,6 +1214,12 @@ int main(void)
   testLatencyCompAtTargetUsesRealPosition();
   testLatencyCompStopClearsHistory();
   testPredictPositionIntegratesWindow();
+
+  printf("\n-- 経路座標での分離 --\n");
+  testPathFramePredictionSplitsDelays();
+  testCrossGainOnlyAffectsCrossComponent();
+  testPathFrameDefaultsAreIdentical();
+  testCrossLatencyReducesCrossTrackOscillation();
 
   printf("\n%s (%d failure%s)\n", g_failures == 0 ? "PASS" : "FAIL", g_failures, g_failures == 1 ? "" : "s");
   return g_failures == 0 ? 0 : 1;

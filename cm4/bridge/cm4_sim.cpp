@@ -259,6 +259,12 @@ bool parseOptions(int argc, char * argv[], Options * o)
     } else if (a == "--latency-comp-ms") {
       if (!next(&v)) return false;
       o->control.latency_comp_s = atof(v) * 0.001f;
+    } else if (a == "--latency-comp-cross-ms") {
+      if (!next(&v)) return false;
+      o->control.latency_comp_cross_s = atof(v) * 0.001f;
+    } else if (a == "--kp-cross") {
+      if (!next(&v)) return false;
+      o->control.position_gain_cross = atof(v);
     } else if (a == "--tolerance") {
       if (!next(&v)) return false;
       o->control.position_tolerance = atof(v);
@@ -843,6 +849,9 @@ int main(int argc, char * argv[])
           in.terminal_velocity_xy[1] = st.path_result.terminal_velocity_xy[1];
           in.terminal_velocity = st.path_result.terminal_velocity;
           in.linear_velocity_limit = st.path_result.linear_velocity_limit;
+          in.has_path_direction = true;
+          in.path_direction[0] = st.path_result.direction[0];
+          in.path_direction[1] = st.path_result.direction[1];
         }
       }
 

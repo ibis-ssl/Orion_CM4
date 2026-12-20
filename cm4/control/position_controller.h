@@ -61,12 +61,22 @@ struct PositionControllerConfig
   // この遅れの間に出した速度指令の移動量を現在位置へ足した予測位置で、P 項と制動エンベロープを
   // 計算する。到達判定と積分は実位置のまま。許容範囲は 0..kMaxLatencyCompS。
   float latency_comp_s = 0.0f;
+  // 経路追従中（入力に経路方向があるとき）の、経路に直交する方向の設定。
+  // 直交方向は応答が遅く（8番機の実測で経路方向より約 100 ms 遅い）、同じ値では補償しきれない。
+  // 直交方向の遅れ [s]。負（既定）で latency_comp_s と同じ。
+  float latency_comp_cross_s = -1.0f;
+  // 直交方向の P ゲイン。0 以下（既定）で position_gain と同じ。
+  float position_gain_cross = 0.0f;
 };
 
 struct PositionControllerInput
 {
   // --- crane からの mode 4 指令（デコード済み。パケットの生バイトは渡さない） ---
   float target_global_pos[2] = {0.f, 0.f};   // byte 32..35
+  // 経路追従で決めた、経路の進行方向（単位ベクトル）。経路方向と直交方向を分ける制御に使う。
+  // has_path_direction が false（経路を使わないとき）は、従来どおり方向を分けない。
+  bool has_path_direction = false;
+  float path_direction[2] = {0.f, 0.f};
   float terminal_velocity_xy[2] = {0.f, 0.f};  // byte 24..27 (mode 4 の mode_args)
   float terminal_velocity = 0.f;             // byte 36..37 (到達時の速度上限スカラー)
   float linear_velocity_limit = 0.f;         // byte 14..15
@@ -168,6 +178,12 @@ bool isCommandStale(bool has_command, uint64_t command_time_ms, uint64_t now_ms,
 void predictPosition(
   const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2],
   uint64_t now_ms, float predicted[2]);
+
+// 経路方向 direction（単位ベクトル）と直交方向で遅れを分けた予測位置。経路方向は latency_comp_s、
+// 直交方向は latency_comp_cross_s を使う。direction が単位ベクトルでないときは分けずに predictPosition と同じ。
+void predictPositionInPathFrame(
+  const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2],
+  uint64_t now_ms, const float direction[2], float predicted[2]);
 
 // 位置指令から速度指令を計算する。
 PositionControllerOutput computePositionControl(

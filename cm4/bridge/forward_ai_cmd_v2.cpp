@@ -393,6 +393,8 @@ void printUsage()
     "  --path-follow               mode 4 の経路 (PATH_*) を使って目標点と通過速度を決める (既定は無効)\n"
     "  --kp / --decel / --tolerance                位置制御のゲイン・許容誤差\n"
     "  --latency-comp-ms <ms>      速度指令から位置に反映されるまでの遅れの補償 (既定 0 = 無効)\n"
+    "  --latency-comp-cross-ms <ms> 経路追従中の直交方向の遅れの補償 (既定は --latency-comp-ms と同じ)\n"
+    "  --kp-cross <gain>           経路追従中の直交方向の P ゲイン (既定は --kp と同じ)\n"
     "  --command-timeout-ms / --feedback-timeout-ms  安全停止までの無通信時間\n"
     "  --debug                     UART へ送らず 72 バイトを 16 進表示する\n"
     "  -h, --help                  この表示\n",
@@ -465,6 +467,9 @@ int main(int argc, char * argv[])
   control_config.position_tolerance = getFloatOption(argc, argv, "--tolerance", control_config.position_tolerance);
   // 速度指令から位置に反映されるまでの遅れの補償 [ms]。0 で無効。設定パケットでは変わらない（起動時のみ）。
   control_config.latency_comp_s = getFloatOption(argc, argv, "--latency-comp-ms", 0.f) * 0.001f;
+  // 経路追従中の直交方向の遅れ [ms] と P ゲイン。未指定（負・0 以下）は経路方向と同じ。
+  control_config.latency_comp_cross_s = getFloatOption(argc, argv, "--latency-comp-cross-ms", -1000.f) * 0.001f;
+  control_config.position_gain_cross = getFloatOption(argc, argv, "--kp-cross", 0.f);
   control_config.command_timeout_ms = (uint32_t)getIntOption(argc, argv, "--command-timeout-ms", (int)control_config.command_timeout_ms);
   control_config.feedback_timeout_ms = (uint32_t)getIntOption(argc, argv, "--feedback-timeout-ms", (int)control_config.feedback_timeout_ms);
   // --kp / --decel / --tolerance は起動時の初期値。crane が設定パケットを送ってくると
@@ -856,6 +861,9 @@ int main(int argc, char * argv[])
           in.terminal_velocity_xy[1] = path_result.terminal_velocity_xy[1];
           in.terminal_velocity = path_result.terminal_velocity;
           in.linear_velocity_limit = path_result.linear_velocity_limit;
+          in.has_path_direction = true;
+          in.path_direction[0] = path_result.direction[0];
+          in.path_direction[1] = path_result.direction[1];
         }
       }
 

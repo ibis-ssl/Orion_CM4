@@ -55,6 +55,13 @@ def start_control():
     latency_comp_ms = os.environ.get("ORION_CM4_LATENCY_COMP_MS")
     if latency_comp_ms:
         command.extend(["--latency-comp-ms", latency_comp_ms])
+    # 経路追従中の直交方向の遅れ [ms] と P ゲイン。未設定は経路方向と同じ。
+    latency_comp_cross_ms = os.environ.get("ORION_CM4_LATENCY_COMP_CROSS_MS")
+    if latency_comp_cross_ms:
+        command.extend(["--latency-comp-cross-ms", latency_comp_cross_ms])
+    kp_cross = os.environ.get("ORION_CM4_KP_CROSS")
+    if kp_cross:
+        command.extend(["--kp-cross", kp_cross])
     subprocess.Popen(command)
 
     executable_path = os.path.join(bin_dir, "robot_feedback.out")

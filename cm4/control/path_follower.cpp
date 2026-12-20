@@ -369,6 +369,8 @@ PathFollowResult computePathFollow(
   result.terminal_velocity_xy[0] = dir.x * pass_speed;
   result.terminal_velocity_xy[1] = dir.y * pass_speed;
   result.terminal_velocity = pass_speed;
+  result.direction[0] = dir.x;
+  result.direction[1] = dir.y;
   result.linear_velocity_limit = speed_limit;
   result.path_remaining = dist_to_vertex[n - 1];
   result.corner_limited = corner_limited;
