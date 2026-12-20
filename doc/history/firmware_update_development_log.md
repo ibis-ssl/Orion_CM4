@@ -4,7 +4,7 @@
 
 ST-Link接続はMain=`004500293033510735393935`、BLDC node 16（board ID 0、CAN1）=`002D00373033510635393935`、node 17（board ID 1、CAN2）=`003300343033510735393935`。VCPは順にCOM57、COM167、COM56である。
 
-BLDC初回導入スクリプトはSTM32CubeProgrammerの一括ページ番号数制限と一時的なSWD失敗に対応するため、page 0～61を8ページ単位で消去し、各Programmer操作を最大3回再試行する。page 62/63のboard ID・校正領域は消去しない。
+BLDC初回導入スクリプトはSTM32CubeProgrammerの一括ページ番号数制限と一時的なSWD失敗に対応するため、page 0～61を8ページ単位で消去し、各Programmer操作を最大3回再試行する。page 62/63のboard ID・キャリブレーション領域は消去しない。
 
 CM4で更新する際は、UART競合を避けるため次のようにsystemdサービスを停止・復帰する。`lancher.py`だけをkillするとsystemdが再起動するため使用しない。
 
@@ -41,7 +41,7 @@ CM4→Main→Sub経路を、896-byte chunkのv2方式へ更新した。Mainは�
 .\Script\install_bootloader.ps1
 ```
 
-`install_bootloader.ps1`は既定でFlashバックアップだけを行い、`-Execute`指定時だけ書き込む。BLDC版はpage 62/63を消去せず、`0x0801F000`以降のCAN IDと校正値を保存する。電源版を実行する前には高電圧部を放電し、PB2、PA3、PA6、PA7、PB7が安全状態であることを測定する。
+`install_bootloader.ps1`は既定でFlashバックアップだけを行い、`-Execute`指定時だけ書き込む。BLDC版はpage 62/63を消去せず、`0x0801F000`以降のCAN IDとキャリブレーション値を保存する。電源版を実行する前には高電圧部を放電し、PB2、PA3、PA6、PA7、PB7が安全状態であることを測定する。
 
 全ノード更新のCM4コマンド例は次のとおり。左右BLDCは同一binをCAN1/CAN2へ同時配信する。
 

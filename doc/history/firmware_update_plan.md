@@ -290,7 +290,7 @@ bootloader 自身の OTA 更新は初期スコープ外とする。bootloader �
 | Orion_CM4 | `orion-fwupd`、CLI/API、UART排他、bundle生成/検査、再開journal、既存制御bridgeの停止連携 |
 | G474 bootloader | main基板の全IO安全初期化、OFW-UART、FDCAN1/2 gateway、A/B起動、CRC/範囲検査 |
 | `G474_Orion_main` | maintenance遷移、全出力停止、F303のboot移行、A/B linker、VTOR、version/CONFIRM/診断通知 |
-| BLDC bootloader | PWM/MOE/driver安全化、OFW-CAN、単一slot更新、CAN ID/校正領域保護 |
+| BLDC bootloader | PWM/MOE/driver安全化、OFW-CAN、単一slot更新、CAN ID/キャリブレーション領域保護 |
 | `Orion_F303_BLDC` | `ENTER_BOOT`、安全停止、linker/VTOR変更、旧Flash設定移行、version応答 |
 | sub bootloader | dribbler/servo/拡張IO安全化、OFW-CAN、単一slot更新 |
 | `Orion_F303_sub` | `ENTER_BOOT`、安全停止、linker/VTOR変更、version応答 |
