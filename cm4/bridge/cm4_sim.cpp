@@ -134,6 +134,7 @@ void printUsage(const char * argv0)
     "  --path-follow             mode 4 の経路 (PATH_*) で目標点と通過速度を決める (既定は無効)\n"
     "  --path-predict-body       経路追従の射影と制動にも機体座標の遅延補償を使う (既定は無効)\n"
     "  --path-corner-brake       経路追従で、通過してよい頂点の速度の上限を tolerance の円に入る時点で満たす (既定は無効)\n"
+    "  --path-brake-lag-ms <ms>  経路追従の制動曲線に入れる応答の遅れ (既定 0 = 無効、上限 500)\n"
     "  --rx-delay-ms 0           crane -> CM4 経路への固定遅延\n"
     "  --rx-jitter-ms 0          同 ジッタ (一様分布 +-)\n"
     "  --rx-loss-rate 0.0        同 パケットロス率 0.0..1.0\n"
@@ -280,6 +281,9 @@ bool parseOptions(int argc, char * argv[], Options * o)
       o->control.path_predict_body = true;
     } else if (a == "--path-corner-brake") {
       o->control.path_corner_brake_at_tolerance = true;
+    } else if (a == "--path-brake-lag-ms") {
+      if (!next(&v)) return false;
+      o->control.path_brake_lag_s = atof(v) * 0.001f;
     } else if (a == "--kp-cross") {
       if (!next(&v)) return false;
       o->control.position_gain_cross = atof(v);

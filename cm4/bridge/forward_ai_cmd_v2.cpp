@@ -393,6 +393,7 @@ void printUsage()
     "  --path-follow               mode 4 の経路 (PATH_*) を使って目標点と通過速度を決める (既定は無効)\n"
     "  --path-predict-body         経路追従の射影と制動にも機体座標の遅延補償を使う (既定は無効)\n"
     "  --path-corner-brake         経路追従で、通過してよい頂点の速度の上限を tolerance の円に入る時点で満たす (既定は無効)\n"
+    "  --path-brake-lag-ms <ms>    経路追従の制動曲線に入れる応答の遅れ (既定 0 = 無効、上限 500)\n"
     "  --kp / --decel / --tolerance                位置制御のゲイン・許容誤差\n"
     "  --latency-comp-ms <ms>      速度指令から位置に反映されるまでの遅れの補償 (既定 0 = 無効)\n"
     "  --latency-comp-cross-ms <ms> 経路追従中の直交方向の遅れの補償 (既定は --latency-comp-ms と同じ)\n"
@@ -477,6 +478,8 @@ int main(int argc, char * argv[])
   control_config.position_gain_cross = getFloatOption(argc, argv, "--kp-cross", 0.f);
   control_config.path_corner_brake_at_tolerance = hasFlag(argc, argv, "--path-corner-brake");
   control_config.path_predict_body = hasFlag(argc, argv, "--path-predict-body");
+  // 経路追従の制動曲線に入れる応答の遅れ [ms]。0 で無効。
+  control_config.path_brake_lag_s = getFloatOption(argc, argv, "--path-brake-lag-ms", 0.f) * 0.001f;
   {
     // 機体座標の方向別の遅延補償 [ms]。例: --latency-comp-body-ms 100,180（前後,左右）
     const char * body_lat = getStringOption(argc, argv, "--latency-comp-body-ms", "");

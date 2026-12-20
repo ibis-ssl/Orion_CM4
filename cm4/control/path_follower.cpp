@@ -343,12 +343,21 @@ PathFollowResult computePathFollow(
     if (!config.path_corner_brake_at_tolerance || j >= n - 1 || vertex_limit[j] <= 0.f) return 0.f;
     return path.vertex[j].tolerance;
   };
+  // 頂点 j の速度 v_j へ距離 d で落とせる速度の上限。応答の遅れ τ を見込むときは、遅れの間は今の
+  // 速度のまま進むとして v·τ + (v² − v_j²)/(2a) ≤ d の解（v_j は下回らない）。
+  const float tau = std::clamp(config.path_brake_lag_s, 0.f, 0.5f);
+  auto brakeCap = [&](float vj, float d) {
+    const float base = vj * vj + 2.f * a_p * d;
+    if (tau <= 0.f) return std::sqrt(base);
+    const float at = a_p * tau;
+    return std::max(vj, std::sqrt(at * at + base) - at);
+  };
   float speed_limit = lin_limit;
   bool corner_limited = false;
   for (int j = s + 1; j < n; ++j) {
     if (vertex_limit[j] == kInf) continue;
     const float dj = std::max(0.f, dist_to_vertex[j] - brakeMargin(j));
-    const float cap = std::sqrt(vertex_limit[j] * vertex_limit[j] + 2.f * a_p * dj);
+    const float cap = brakeCap(vertex_limit[j], dj);
     if (cap < speed_limit) {
       speed_limit = cap;
       if (j < n - 1) corner_limited = true;
@@ -366,7 +375,7 @@ PathFollowResult computePathFollow(
   for (int j = s + 1; j < n; ++j) {
     if (vertex_limit[j] == kInf) continue;
     const float d = std::max(0.f, dist_to_vertex[j] - brakeMargin(j) - adv);
-    pass_speed = std::min(pass_speed, std::sqrt(vertex_limit[j] * vertex_limit[j] + 2.f * a_p * d));
+    pass_speed = std::min(pass_speed, brakeCap(vertex_limit[j], d));
   }
 
   result.status = PathStatus::Active;

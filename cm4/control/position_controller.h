@@ -91,6 +91,11 @@ struct PositionControllerConfig
   // 一律の latency_comp_s。8番機（前後 100・左右 220 ms）の向き 90° の直線 x で、有効にすると行き過ぎは減るが
   // 5 cm 収束が 0.99 → 1.23 s に遅くなった（左右 220 ms は経路側が一律 100 ms のときに合わせた値）。
   bool path_predict_body = false;
+  // 経路追従の制動曲線（頂点・終点の速度の上限）に入れる応答の遅れ [s]（0..0.5）。
+  // 予測位置（latency_comp_s）では補えない、指令の減速から実際の減速までの遅れを見込む。
+  // 遅れの間は今の速度のまま進むとして v·τ + (v² − v_j²)/(2a) ≤ d を満たす v を上限にする
+  // （頂点の速度 v_j は下回らない）。0（既定）なら従来の sqrt(v_j² + 2·a·d)。
+  float path_brake_lag_s = 0.f;
   float accel_limit[4] = {1e9f, 1e9f, 1e9f, 1e9f};
 };
 

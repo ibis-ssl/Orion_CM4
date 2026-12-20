@@ -606,6 +606,87 @@ static void testCornerBrakeAtToleranceClosedLoop()
   }
 }
 
+
+static void testBrakeLagSpeed()
+{
+  // 停止点まで 0.5 m、a_p = 4、遅れ τ = 0.2 s: v·τ + v²/(2a) = d の解 = sqrt((aτ)² + 2ad) − aτ。
+  const auto stop = encodeDecode({{{0.f, 0.f}, 0.f}, {{1.f, 0.f}, 0.f}}, 0.f, 0);
+  PositionControllerConfig cfg = defaultConfig();
+  cfg.path_deceleration = 4.0f;
+  PathFollowInput in;
+  in.current_pos[0] = 0.5f;
+  in.linear_velocity_limit = 3.f;
+  PathFollowState st0;
+  const auto off = orion::computePathFollow(stop, in, cfg, &st0);
+  checkClose(off.linear_velocity_limit, sqrtf(2.f * 4.f * 0.5f), 0.01f, "制動の遅れ（無効）: 終点の 0.5 m 手前で sqrt(2·a·d)");
+  cfg.path_brake_lag_s = 0.2f;
+  PathFollowState st1;
+  const auto on = orion::computePathFollow(stop, in, cfg, &st1);
+  const float at = 4.f * 0.2f;
+  checkClose(on.linear_velocity_limit, sqrtf(at * at + 2.f * 4.f * 0.5f) - at, 0.01f, "制動の遅れ（0.2 s）: 遅れの間の移動を差し引いた上限");
+  // 通過してよい頂点の上限 v_i は下回らない（頂点のすぐ手前で必要以上に遅くしない）。
+  const auto corner = encodeDecode({{{0.f, 0.f}, 0.f}, {{1.f, 0.f}, 0.1f}, {{1.f, 1.f}, 0.f}}, 0.f, 0);
+  cfg.lateral_acceleration = 1.3f;
+  const float c = cosf(0.25f * 3.14159265f);
+  const float v_i = sqrtf(1.3f * 0.1f * c / (1.f - c));
+  PathFollowInput in2 = in;
+  in2.current_pos[0] = 0.895f;
+  PathFollowState st2;
+  const auto rc = orion::computePathFollow(corner, in2, cfg, &st2);
+  check(rc.linear_velocity_limit >= v_i - 1e-3f, "制動の遅れ（0.2 s）: 頂点の手前でも頂点の上限 v_i を下回らない");
+}
+
+struct StopMetrics
+{
+  bool reached = false;
+  float overshoot = 0.f;  // 停止点を進行方向へ越えた最大距離 [m]
+  float time_s = 0.f;
+};
+
+static StopMetrics runStopWithLag(float brake_lag_s, int plant_delay_ms)
+{
+  // 1.2 m の直線を上限 1.6 m/s で走り、終点（速度 0）で止まる。途中に 18° の浅い角を入れて、
+  // 通過してよい頂点を含む経路にする（bench_mixed の停止点の手前と同じ形）。
+  const std::vector<Pt> poly = {{0.f, 0.f}, {0.75f, 0.f}, {0.75f + 0.45f * cosf(0.314f), 0.45f * sinf(0.314f)}};
+  PositionControllerConfig cfg;
+  cfg.position_gain = 12.f;
+  cfg.deceleration = 6.5f;
+  cfg.latency_comp_s = 0.1f;
+  cfg.path_deceleration = 4.0f;
+  cfg.lateral_acceleration = 1.3f;
+  cfg.lookahead_distance = 0.3f;
+  cfg.path_brake_lag_s = brake_lag_s;
+  Plant plant;
+  plant.delay_ms = plant_delay_ms;
+  plant.accel_limit = 4.0f;
+  plant.decel_limit = 5.0f;
+  std::vector<float> tol(poly.size(), 0.1f);
+  tol.front() = 0.f;
+  tol.back() = 0.f;
+  const auto r = runClosedLoop(poly.front(), makeCrane(poly, tol, 0.f), poly.back(), 0.03f, 1.6f, 15.f, cfg, plant);
+  StopMetrics m;
+  m.reached = r.reached;
+  m.time_s = r.finish_time_s;
+  const Pt e = poly.back();
+  const Pt b = poly[poly.size() - 2];
+  const float L = hypotf(e.x - b.x, e.y - b.y);
+  const float ux = (e.x - b.x) / L;
+  const float uy = (e.y - b.y) / L;
+  for (const Pt & q : r.trace) m.overshoot = std::max(m.overshoot, (q.x - e.x) * ux + (q.y - e.y) * uy);
+  return m;
+}
+
+static void testBrakeLagClosedLoop()
+{
+  // 指令の減速から実際の減速まで 250 ms 遅れる機体（予測位置の 100 ms では補いきれない）。
+  const auto off = runStopWithLag(0.f, 250);
+  const auto on = runStopWithLag(0.15f, 250);
+  printf("       停止点（遅れ 250 ms）: 行き過ぎ %.3f → %.3f m、所要 %.2f → %.2f s\n", off.overshoot, on.overshoot, off.time_s, on.time_s);
+  check(on.reached, "制動の遅れ 150 ms: 終点に到達して停止する");
+  checkLe(on.overshoot, 0.5f * off.overshoot, "制動の遅れ 150 ms: 停止点の行き過ぎが半分以下になる");
+  checkLe(on.time_s, 1.15f * off.time_s, "制動の遅れ 150 ms: 所要時間が 15 % より長くならない");
+}
+
 int main()
 {
   printf("-- デコード・検査 --\n");
@@ -631,6 +712,10 @@ int main()
   printf("\n-- 角の制動を tolerance の円で満たす（応答の遅れが大きい機体） --\n");
   testCornerBrakeAtToleranceSpeed();
   testCornerBrakeAtToleranceClosedLoop();
+
+  printf("\n-- 制動曲線に応答の遅れを見込む --\n");
+  testBrakeLagSpeed();
+  testBrakeLagClosedLoop();
 
   printf("\n%s (%d failure%s)\n", g_failures == 0 ? "PASS" : "FAIL", g_failures, g_failures == 1 ? "" : "s");
   return g_failures == 0 ? 0 : 1;
