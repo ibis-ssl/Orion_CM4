@@ -44,6 +44,7 @@
 
 #include "../control/position_controller.h"
 #include "config_packet.h"
+#include "control_options.h"
 #include "diag_packet.h"
 #include "path_follower.h"
 #include "path_packet.h"
@@ -393,6 +394,8 @@ void printUsage()
     "  --path-follow               mode 4 の経路 (PATH_*) を使って目標点と通過速度を決める (既定は無効)\n"
     "  --kp / --decel / --tolerance                位置制御のゲイン・許容誤差\n"
     "  --latency-comp-ms <ms>      速度指令から位置に反映されるまでの遅れの補償 (既定 0 = 無効)\n"
+    "  --latency-comp-body-ms <前後,左右> 機体座標の方向別の遅延補償 [ms]（既定は無効）\n"
+    "  --body-map <m00,m01,m10,m11> 機体座標の速度の写像 (実際 = M・指令)。逆行列で指令を補正 (既定は無効)\n"
     "  --command-timeout-ms / --feedback-timeout-ms  安全停止までの無通信時間\n"
     "  --debug                     UART へ送らず 72 バイトを 16 進表示する\n"
     "  -h, --help                  この表示\n",
@@ -465,6 +468,12 @@ int main(int argc, char * argv[])
   control_config.position_tolerance = getFloatOption(argc, argv, "--tolerance", control_config.position_tolerance);
   // 速度指令から位置に反映されるまでの遅れの補償 [ms]。0 で無効。設定パケットでは変わらない（起動時のみ）。
   control_config.latency_comp_s = getFloatOption(argc, argv, "--latency-comp-ms", 0.f) * 0.001f;
+  // 機体座標の方向別の遅延補償 [ms]（前後,左右）と速度の写像 M（実際 = M · 指令）。
+  // 例: --latency-comp-body-ms 100,220 --body-map 0.993,0.089,0.102,0.88
+  const char * body_lat = getStringOption(argc, argv, "--latency-comp-body-ms", "");
+  if (body_lat[0] != '\0' && !orion::parseBodyLatencyCompOption(body_lat, &control_config)) return 1;
+  const char * body_map = getStringOption(argc, argv, "--body-map", "");
+  if (body_map[0] != '\0' && !orion::parseBodyMapOption(body_map, &control_config)) return 1;
   control_config.command_timeout_ms = (uint32_t)getIntOption(argc, argv, "--command-timeout-ms", (int)control_config.command_timeout_ms);
   control_config.feedback_timeout_ms = (uint32_t)getIntOption(argc, argv, "--feedback-timeout-ms", (int)control_config.feedback_timeout_ms);
   // --kp / --decel / --tolerance は起動時の初期値。crane が設定パケットを送ってくると

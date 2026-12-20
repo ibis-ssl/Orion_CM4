@@ -43,6 +43,7 @@
 #include "../control/position_controller.h"
 #include "cm4_sim_feedback_adapter.h"
 #include "config_packet.h"
+#include "control_options.h"
 #include "diag_packet.h"
 #include "feedback_subscribers.h"
 #include "path_follower.h"
@@ -259,6 +260,12 @@ bool parseOptions(int argc, char * argv[], Options * o)
     } else if (a == "--latency-comp-ms") {
       if (!next(&v)) return false;
       o->control.latency_comp_s = atof(v) * 0.001f;
+    } else if (a == "--latency-comp-body-ms") {
+      if (!next(&v)) return false;
+      if (!orion::parseBodyLatencyCompOption(v, &o->control)) return false;
+    } else if (a == "--body-map") {
+      if (!next(&v)) return false;
+      if (!orion::parseBodyMapOption(v, &o->control)) return false;
     } else if (a == "--tolerance") {
       if (!next(&v)) return false;
       o->control.position_tolerance = atof(v);

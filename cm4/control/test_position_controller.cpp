@@ -818,6 +818,18 @@ static void runSteps(PositionControllerInput * in, const PositionControllerConfi
   }
 }
 
+// グローバル (1, 1) m/s を 0.3 s 出し続けた状態（予測位置の窓の検査用）。
+static PositionControllerState diagonalHistory(const PositionControllerConfig & cfg)
+{
+  PositionControllerState state;
+  PositionControllerInput in = freshInput();
+  in.target_global_pos[0] = 30.f;
+  in.target_global_pos[1] = 30.f;
+  in.linear_velocity_limit = 1.4142135f;
+  runSteps(&in, cfg, &state, 0, 300);
+  return state;
+}
+
 struct DelayedRun
 {
   float overshoot = 0.f;      // 目標を超えた最大距離 [m]
@@ -982,6 +994,162 @@ static void testPredictPositionIntegratesWindow(void)
   checkClose(predicted[0], 0.25f, 0.02f, "PredictPosition: 窓の重なりだけを積分する");
 }
 
+// ---------------------------------------------------------------------------
+// 機体座標の速度の写像の補正（--body-map）
+// ---------------------------------------------------------------------------
+
+static void testBodyMapCompensatesDirection(void)
+{
+  // 実際 = M · 指令 の機体で、補正した指令を M に通すと、意図した方向に進む（向きを変えても同じ）。
+  const float m00 = 0.993f, m01 = 0.089f, m10 = 0.102f, m11 = 0.88f;
+  PositionControllerConfig cfg;
+  cfg.position_gain = 2.0f;
+  cfg.deceleration = 100.0f;
+  check(setBodyVelocityMap(&cfg, m00, m01, m10, m11), "BodyMap: 妥当な行列は受理される");
+  for (float heading : {0.0f, 0.7f, -2.0f, 3.0f}) {
+    PositionControllerInput in = freshInput();
+    in.target_global_pos[0] = 0.6f;
+    in.target_global_pos[1] = 0.0f;
+    in.linear_velocity_limit = 10.0f;
+    in.has_heading = true;
+    in.heading = heading;
+    const PositionControllerOutput out = computeOnce(in, cfg);
+    const float c = cosf(heading), s = sinf(heading);
+    const float bx = c * vx(out) + s * vy(out), by = -s * vx(out) + c * vy(out);
+    const float ax = m00 * bx + m01 * by, ay = m10 * bx + m11 * by;  // 機体が実際に進む速度（機体座標）
+    const float gx = c * ax - s * ay, gy = s * ax + c * ay;           // グローバル
+    checkClose(gx, 1.2f, 1e-3f, "BodyMap: 補正後の実際の速度 x は意図どおり (kp x 0.6)");
+    checkClose(gy, 0.0f, 1e-3f, "BodyMap: 補正後の実際の速度 y は意図どおり (0)");
+  }
+}
+
+static void testBodyMapDisabledOrNoHeadingIsIdentical(void)
+{
+  PositionControllerConfig plain;
+  PositionControllerConfig mapped;
+  setBodyVelocityMap(&mapped, 0.993f, 0.089f, 0.102f, 0.88f);
+  PositionControllerInput in = freshInput();
+  in.target_global_pos[0] = 0.5f;
+  in.target_global_pos[1] = 0.3f;
+  in.has_heading = false;  // 向きが無ければ補正しない
+  const PositionControllerOutput a = computeOnce(in, plain);
+  const PositionControllerOutput b = computeOnce(in, mapped);
+  check(a.polar_velocity_r == b.polar_velocity_r && a.polar_velocity_theta == b.polar_velocity_theta, "BodyMap: 向きが無ければ出力は変わらない");
+  in.has_heading = true;
+  in.heading = 0.4f;
+  const PositionControllerOutput c = computeOnce(in, plain);
+  check(a.polar_velocity_r == c.polar_velocity_r && a.polar_velocity_theta == c.polar_velocity_theta, "BodyMap: 無効（既定）なら向きがあっても変わらない");
+}
+
+static void testBodyMapRejectsBadMatrix(void)
+{
+  PositionControllerConfig cfg;
+  check(!setBodyVelocityMap(&cfg, 0.2f, 0.f, 0.f, 1.f), "BodyMap: 単位行列から大きく外れた行列は拒否");
+  check(!setBodyVelocityMap(&cfg, NAN, 0.f, 0.f, 1.f), "BodyMap: 非有限値は拒否");
+  check(!setBodyVelocityMap(&cfg, 0.6f, 0.45f, 0.45f, 0.6f), "BodyMap: 行列式が小さい行列は拒否");
+  check(!cfg.body_map_enabled, "BodyMap: 拒否したら有効にならない");
+}
+
+static void testBodyMapKeepsSpeedLimit(void)
+{
+  PositionControllerConfig cfg;
+  cfg.position_gain = 8.0f;
+  cfg.deceleration = 100.0f;
+  setBodyVelocityMap(&cfg, 0.993f, 0.089f, 0.102f, 0.88f);
+  PositionControllerInput in = freshInput();
+  in.target_global_pos[0] = 0.0f;
+  in.target_global_pos[1] = 5.0f;  // 機体の左右方向（拡大率が小さい側）へ上限いっぱい
+  in.linear_velocity_limit = 1.5f;
+  in.has_heading = true;
+  in.heading = 0.0f;
+  const PositionControllerOutput out = computeOnce(in, cfg);
+  check(out.polar_velocity_r <= 1.5f + 1e-4f, "BodyMap: 補正しても速度の上限を超えない");
+}
+
+// ---------------------------------------------------------------------------
+// 機体座標の方向別の遅延補償（--latency-comp-body-ms）
+// ---------------------------------------------------------------------------
+
+static void testBodyLatencyCompSplitsByHeading(void)
+{
+  // グローバル (1, 1) m/s を 0.3 s 出した後、前後 0.1 s・左右 0.3 s で予測する。
+  // 向き 0° では前後 = x（0.1 m）・左右 = y（0.3 m）、向き 90° では前後 = y（0.1 m）・左右 = x（0.3 m。符号は向きに依らず窓の長さだけを見る）。
+  PositionControllerConfig cfg;
+  cfg.latency_comp_s = 0.1f;
+  check(setBodyLatencyComp(&cfg, 100.f, 300.f), "BodyLatency: 妥当な値は受理される");
+  const PositionControllerState state = diagonalHistory(cfg);
+  const float pos[2] = {0.f, 0.f};
+  float p0[2], p90[2];
+  predictPositionInBodyFrame(state, cfg, pos, 1000 + 300, 0.f, p0);
+  checkClose(p0[0], 0.1f, 0.01f, "BodyLatency: 向き 0° の x（前後）は 0.1 s の窓");
+  checkClose(p0[1], 0.3f, 0.01f, "BodyLatency: 向き 0° の y（左右）は 0.3 s の窓");
+  predictPositionInBodyFrame(state, cfg, pos, 1000 + 300, 1.5707963f, p90);
+  checkClose(p90[1], 0.1f, 0.01f, "BodyLatency: 向き 90° の y（前後）は 0.1 s の窓");
+  checkClose(p90[0], 0.3f, 0.01f, "BodyLatency: 向き 90° の x（左右）は 0.3 s の窓");
+}
+
+static void testControllerUsesBodyLatencyWindow(void)
+{
+  // 位置制御器の P 項は、機体座標の遅延補償が有効で向きがあれば機体座標の窓で予測位置を作る。
+  PositionControllerConfig on;
+  on.position_gain = 8.f;
+  on.latency_comp_s = 0.1f;
+  setBodyLatencyComp(&on, 100.f, 300.f);
+  PositionControllerConfig uniform = on;
+  setBodyLatencyComp(&uniform, 100.f, 100.f);  // 左右も 0.1 s なら、機体座標の窓が一律の窓と同じになる
+  PositionControllerState s_on = diagonalHistory(on), s_uniform = diagonalHistory(uniform);
+  PositionControllerInput in = freshInput();
+  in.target_global_pos[0] = 0.5f;
+  in.target_global_pos[1] = 0.5f;
+  in.linear_velocity_limit = 3.0f;
+  in.has_heading = true;
+  in.heading = 0.f;
+  setStep(&in, 300);
+  const PositionControllerOutput a = computePositionControl(in, on, &s_on);
+  const PositionControllerOutput c = computePositionControl(in, uniform, &s_uniform);
+  check(std::fabs(vy(a) - vy(c)) > 1e-3f, "ControllerBody: 左右 0.3 s の機体座標の窓が P 項に効いている");
+  in.has_heading = false;  // 向きが無ければ一律の窓（latency_comp_s）
+  PositionControllerState s_nohead = diagonalHistory(on), s_ref = diagonalHistory(uniform);
+  const PositionControllerOutput d = computePositionControl(in, on, &s_nohead);
+  const PositionControllerOutput e = computePositionControl(in, uniform, &s_ref);
+  checkClose(vy(d), vy(e), 1e-6f, "ControllerBody: 向きが無ければ一律の窓（機体座標の窓は使わない）");
+}
+
+static void testBodyLatencyCompDisabledIsIdentical(void)
+{
+  PositionControllerConfig plain;
+  plain.position_gain = 8.f;
+  plain.latency_comp_s = 0.1f;
+  PositionControllerConfig same = plain;
+  setBodyLatencyComp(&same, 100.f, 100.f);  // 前後 = 左右 = latency_comp_s なら、分けない場合と同じ
+  PositionControllerState a, b;
+  PositionControllerInput in = freshInput();
+  in.target_global_pos[0] = 1.3f;
+  in.target_global_pos[1] = 0.2f;
+  in.linear_velocity_limit = 2.f;
+  in.has_heading = true;
+  in.heading = 0.6f;
+  bool same_out = true;
+  for (int step = 0; step < 400; ++step) {
+    setStep(&in, step);
+    in.current_pos[0] = 0.003f * static_cast<float>(step);
+    in.current_pos[1] = 0.0005f * static_cast<float>(step);
+    const PositionControllerOutput x = computePositionControl(in, plain, &a);
+    const PositionControllerOutput y = computePositionControl(in, same, &b);
+    if (fabsf(x.polar_velocity_r - y.polar_velocity_r) > 1e-4f) same_out = false;
+  }
+  check(same_out, "BodyLatency: 前後 = 左右 = latency_comp_s なら、分けない場合と同じ出力");
+}
+
+static void testBodyLatencyCompRejectsBadValues(void)
+{
+  PositionControllerConfig cfg;
+  check(!setBodyLatencyComp(&cfg, -1.f, 100.f), "BodyLatency: 負の値は拒否");
+  check(!setBodyLatencyComp(&cfg, 100.f, 500.f), "BodyLatency: 400 ms を超える値は拒否");
+  check(!setBodyLatencyComp(&cfg, NAN, 100.f), "BodyLatency: 非有限値は拒否");
+  check(!cfg.latency_comp_body_enabled, "BodyLatency: 拒否したら有効にならない");
+}
+
 int main(void)
 {
   printf("position_controller unit test\n");
@@ -1033,6 +1201,18 @@ int main(void)
   testLatencyCompAtTargetUsesRealPosition();
   testLatencyCompStopClearsHistory();
   testPredictPositionIntegratesWindow();
+
+  printf("\n-- 機体座標の速度の写像の補正 --\n");
+  testBodyMapCompensatesDirection();
+  testBodyMapDisabledOrNoHeadingIsIdentical();
+  testBodyMapRejectsBadMatrix();
+  testBodyMapKeepsSpeedLimit();
+
+  printf("\n-- 機体座標の方向別の遅延補償 --\n");
+  testBodyLatencyCompSplitsByHeading();
+  testBodyLatencyCompDisabledIsIdentical();
+  testBodyLatencyCompRejectsBadValues();
+  testControllerUsesBodyLatencyWindow();
 
   printf("\n%s (%d failure%s)\n", g_failures == 0 ? "PASS" : "FAIL", g_failures, g_failures == 1 ? "" : "s");
   return g_failures == 0 ? 0 : 1;

@@ -61,12 +61,32 @@ struct PositionControllerConfig
   // この遅れの間に出した速度指令の移動量を現在位置へ足した予測位置で、P 項と制動エンベロープを
   // 計算する。到達判定と積分は実位置のまま。許容範囲は 0..kMaxLatencyCompS。
   float latency_comp_s = 0.0f;
+  // 機体座標の速度の写像 M（実際に進む速度 = M · 指令した速度、行優先 m00 m01 m10 m11）の逆行列。
+  // 重心の偏りなどで、指令した方向と実際に進む方向が機体の向きに対して違う機体の補正に使う。
+  // body_map_enabled が false（既定）なら何もしない。設定は setBodyVelocityMap() で行う。
+  bool body_map_enabled = false;
+  float body_map_inv[4] = {1.f, 0.f, 0.f, 1.f};
+  // 機体座標の方向別の遅延補償 [s]（前後方向、左右方向）。機体の左右方向は応答が前後方向より遅い
+  // （8番機の実測で約 80〜90 ms）。有効で機体の向きがあるとき、予測位置の遅れの積分窓を機体座標で分ける。
+  // setBodyLatencyComp() で設定する。
+  bool latency_comp_body_enabled = false;
+  float latency_comp_body_s[2] = {0.f, 0.f};
 };
+
+// 機体座標の方向別の遅延補償 [ms]（前後、左右）を設定する。各値が 0〜400 ms でなければ（NaN を含む）拒否して false。
+bool setBodyLatencyComp(PositionControllerConfig * config, float front_ms, float lateral_ms);
+
+// 機体座標の速度の写像 M（実際 = M · 指令）から補正用の逆行列を作って config へ入れる。
+// M が単位行列から大きく外れるとき（各要素の差が 0.5 以上、行列式が 0.3 以下）や非有限値は拒否して false。
+bool setBodyVelocityMap(PositionControllerConfig * config, float m00, float m01, float m10, float m11);
 
 struct PositionControllerInput
 {
   // --- crane からの mode 4 指令（デコード済み。パケットの生バイトは渡さない） ---
   float target_global_pos[2] = {0.f, 0.f};   // byte 32..35
+  // 機体の向き（グローバル座標、ラジアン）。機体座標の遅延補償と速度の写像の補正にだけ使う。
+  bool has_heading = false;
+  float heading = 0.f;
   float terminal_velocity_xy[2] = {0.f, 0.f};  // byte 24..27 (mode 4 の mode_args)
   float terminal_velocity = 0.f;             // byte 36..37 (到達時の速度上限スカラー)
   float linear_velocity_limit = 0.f;         // byte 14..15
@@ -168,6 +188,11 @@ bool isCommandStale(bool has_command, uint64_t command_time_ms, uint64_t now_ms,
 void predictPosition(
   const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2],
   uint64_t now_ms, float predicted[2]);
+
+// 機体座標（向き heading）の前後方向は latency_comp_body_s[0]、左右方向は [1] で遅れを分けた予測位置。
+void predictPositionInBodyFrame(
+  const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2], uint64_t now_ms,
+  float heading, float predicted[2]);
 
 // 位置指令から速度指令を計算する。
 PositionControllerOutput computePositionControl(
