@@ -105,6 +105,9 @@ inline void fillCommandFields(orion::PositionControllerInput * in, const RobotCo
   in->stop_emergency = cmd.stop_emergency;
   in->vision_available = cmd.is_vision_available;
   in->elapsed_time_ms_since_last_vision = cmd.elapsed_time_ms_since_last_vision;
+  // 機体の向き。速度の写像の補正にだけ使う（向きは保持される前提で、Vision の遅れは問題にならない）。
+  in->has_heading = cmd.is_vision_available;
+  in->heading = cmd.vision_global_theta;
 }
 
 // 機体ごとの送信連番 (TX_SEQUENCE) を追跡し、欠落数を数える。

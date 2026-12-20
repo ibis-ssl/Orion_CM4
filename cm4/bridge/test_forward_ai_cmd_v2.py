@@ -651,6 +651,20 @@ class ForwardAiCmdV2Test(unittest.TestCase):
             os.close(master)
             os.close(slave)
 
+    def test_rejects_invalid_body_compensation_options(self):
+        """機体座標の速度の写像の引数が不正なら、理由を出して起動しないこと。"""
+        master, slave = pty.openpty()
+        try:
+            for option, value in (("--body-map", "1,0,0"), ("--body-map", "2,0,0,2")):
+                with self.subTest(option=option, value=value):
+                    proc = subprocess.run([BIN, "--debug", "--serial-port", os.ttyname(slave), "--robot-id", "8", option, value],
+                                          capture_output=True, text=True, timeout=10)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(option, proc.stdout + proc.stderr)
+        finally:
+            os.close(master)
+            os.close(slave)
+
     def test_flags_bit6_bit7_sanitized_before_uart(self):
         """Main へ送る UART フレームで FLAGS bit 6・7 と対応領域がクリアされること。"""
         bridge = self.start(12500)

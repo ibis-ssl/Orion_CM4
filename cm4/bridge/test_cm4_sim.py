@@ -275,6 +275,14 @@ class Cm4SimSmokeTest(unittest.TestCase):
                 _live_sims.remove(sim)
 
 
+    def test_rejects_invalid_body_compensation_options(self):
+        """機体座標の速度の写像の引数が不正なら、理由を出して起動しないこと。"""
+        for option, value in (("--body-map", "1,0,0"), ("--body-map", "2,0,0,2")):
+            with self.subTest(option=option, value=value):
+                proc = subprocess.run([str(BINARY), option, value], capture_output=True, text=True, timeout=10)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn(option, proc.stdout + proc.stderr)
+
     def test_mode4_in_mode3_out(self):
         """mode 4 を受けて mode 3 を出し、CHECK_COUNTER が毎回変化すること。"""
         sim = Cm4Sim(robot_ids="0")

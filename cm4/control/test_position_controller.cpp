@@ -982,6 +982,78 @@ static void testPredictPositionIntegratesWindow(void)
   checkClose(predicted[0], 0.25f, 0.02f, "PredictPosition: 窓の重なりだけを積分する");
 }
 
+// ---------------------------------------------------------------------------
+// 機体座標の速度の写像の補正（--body-map）
+// ---------------------------------------------------------------------------
+
+static void testBodyMapCompensatesDirection(void)
+{
+  // 実際 = M · 指令 の機体で、補正した指令を M に通すと、意図した方向に進む（向きを変えても同じ）。
+  const float m00 = 0.993f, m01 = 0.089f, m10 = 0.102f, m11 = 0.88f;
+  PositionControllerConfig cfg;
+  cfg.position_gain = 2.0f;
+  cfg.deceleration = 100.0f;
+  check(setBodyVelocityMap(&cfg, m00, m01, m10, m11), "BodyMap: 妥当な行列は受理される");
+  for (float heading : {0.0f, 0.7f, -2.0f, 3.0f}) {
+    PositionControllerInput in = freshInput();
+    in.target_global_pos[0] = 0.6f;
+    in.target_global_pos[1] = 0.0f;
+    in.linear_velocity_limit = 10.0f;
+    in.has_heading = true;
+    in.heading = heading;
+    const PositionControllerOutput out = computeOnce(in, cfg);
+    const float c = cosf(heading), s = sinf(heading);
+    const float bx = c * vx(out) + s * vy(out), by = -s * vx(out) + c * vy(out);
+    const float ax = m00 * bx + m01 * by, ay = m10 * bx + m11 * by;  // 機体が実際に進む速度（機体座標）
+    const float gx = c * ax - s * ay, gy = s * ax + c * ay;           // グローバル
+    checkClose(gx, 1.2f, 1e-3f, "BodyMap: 補正後の実際の速度 x は意図どおり (kp x 0.6)");
+    checkClose(gy, 0.0f, 1e-3f, "BodyMap: 補正後の実際の速度 y は意図どおり (0)");
+  }
+}
+
+static void testBodyMapDisabledOrNoHeadingIsIdentical(void)
+{
+  PositionControllerConfig plain;
+  PositionControllerConfig mapped;
+  setBodyVelocityMap(&mapped, 0.993f, 0.089f, 0.102f, 0.88f);
+  PositionControllerInput in = freshInput();
+  in.target_global_pos[0] = 0.5f;
+  in.target_global_pos[1] = 0.3f;
+  in.has_heading = false;  // 向きが無ければ補正しない
+  const PositionControllerOutput a = computeOnce(in, plain);
+  const PositionControllerOutput b = computeOnce(in, mapped);
+  check(a.polar_velocity_r == b.polar_velocity_r && a.polar_velocity_theta == b.polar_velocity_theta, "BodyMap: 向きが無ければ出力は変わらない");
+  in.has_heading = true;
+  in.heading = 0.4f;
+  const PositionControllerOutput c = computeOnce(in, plain);
+  check(a.polar_velocity_r == c.polar_velocity_r && a.polar_velocity_theta == c.polar_velocity_theta, "BodyMap: 無効（既定）なら向きがあっても変わらない");
+}
+
+static void testBodyMapRejectsBadMatrix(void)
+{
+  PositionControllerConfig cfg;
+  check(!setBodyVelocityMap(&cfg, 0.2f, 0.f, 0.f, 1.f), "BodyMap: 単位行列から大きく外れた行列は拒否");
+  check(!setBodyVelocityMap(&cfg, NAN, 0.f, 0.f, 1.f), "BodyMap: 非有限値は拒否");
+  check(!setBodyVelocityMap(&cfg, 0.6f, 0.45f, 0.45f, 0.6f), "BodyMap: 行列式が小さい行列は拒否");
+  check(!cfg.body_map_enabled, "BodyMap: 拒否したら有効にならない");
+}
+
+static void testBodyMapKeepsSpeedLimit(void)
+{
+  PositionControllerConfig cfg;
+  cfg.position_gain = 8.0f;
+  cfg.deceleration = 100.0f;
+  setBodyVelocityMap(&cfg, 0.993f, 0.089f, 0.102f, 0.88f);
+  PositionControllerInput in = freshInput();
+  in.target_global_pos[0] = 0.0f;
+  in.target_global_pos[1] = 5.0f;  // 機体の左右方向（拡大率が小さい側）へ上限いっぱい
+  in.linear_velocity_limit = 1.5f;
+  in.has_heading = true;
+  in.heading = 0.0f;
+  const PositionControllerOutput out = computeOnce(in, cfg);
+  check(out.polar_velocity_r <= 1.5f + 1e-4f, "BodyMap: 補正しても速度の上限を超えない");
+}
+
 int main(void)
 {
   printf("position_controller unit test\n");
@@ -1033,6 +1105,12 @@ int main(void)
   testLatencyCompAtTargetUsesRealPosition();
   testLatencyCompStopClearsHistory();
   testPredictPositionIntegratesWindow();
+
+  printf("\n-- 機体座標の速度の写像の補正 --\n");
+  testBodyMapCompensatesDirection();
+  testBodyMapDisabledOrNoHeadingIsIdentical();
+  testBodyMapRejectsBadMatrix();
+  testBodyMapKeepsSpeedLimit();
 
   printf("\n%s (%d failure%s)\n", g_failures == 0 ? "PASS" : "FAIL", g_failures, g_failures == 1 ? "" : "s");
   return g_failures == 0 ? 0 : 1;

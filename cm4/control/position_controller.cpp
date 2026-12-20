@@ -265,6 +265,20 @@ PositionControllerOutput computePositionControl(
     clearCommandHistory(state);
   }
 
+  // 機体座標の写像の補正（出力する指令だけを事前に歪ませる。遅延補償の履歴は意図した速度のまま）
+  if (config.body_map_enabled && input.has_heading && std::isfinite(input.heading)) {
+    const float c = std::cos(input.heading);
+    const float s = std::sin(input.heading);
+    const float bx = c * vx + s * vy;    // グローバル → 機体
+    const float by = -s * vx + c * vy;
+    const float* m = config.body_map_inv;
+    const float cx = m[0] * bx + m[1] * by;
+    const float cy = m[2] * bx + m[3] * by;
+    vx = c * cx - s * cy;                // 機体 → グローバル
+    vy = s * cx + c * cy;
+    clampNorm(vx, vy, std::max(max_velocity, 0.f));  // 補正で上限を超えないようにする
+  }
+
   PositionControllerOutput out;
   out.polar_velocity_r = std::hypot(vx, vy);
   out.polar_velocity_theta = std::atan2(vy, vx);
@@ -272,6 +286,20 @@ PositionControllerOutput computePositionControl(
   out.reason = PositionControllerReason::Ok;
   out.feedforward_rejected = feedforward_rejected;
   return out;
+}
+
+bool setBodyVelocityMap(PositionControllerConfig * config, float m00, float m01, float m10, float m11)
+{
+  if (!std::isfinite(m00) || !std::isfinite(m01) || !std::isfinite(m10) || !std::isfinite(m11)) return false;
+  if (std::fabs(m00 - 1.f) >= 0.5f || std::fabs(m11 - 1.f) >= 0.5f || std::fabs(m01) >= 0.5f || std::fabs(m10) >= 0.5f) return false;
+  const float det = m00 * m11 - m01 * m10;
+  if (!(det > 0.3f)) return false;
+  config->body_map_inv[0] = m11 / det;
+  config->body_map_inv[1] = -m01 / det;
+  config->body_map_inv[2] = -m10 / det;
+  config->body_map_inv[3] = m00 / det;
+  config->body_map_enabled = true;
+  return true;
 }
 
 const char * toString(PositionControllerReason reason)
