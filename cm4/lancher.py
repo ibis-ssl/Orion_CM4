@@ -59,6 +59,9 @@ def start_control():
     latency_comp_cross_ms = os.environ.get("ORION_CM4_LATENCY_COMP_CROSS_MS")
     if latency_comp_cross_ms:
         command.extend(["--latency-comp-cross-ms", latency_comp_cross_ms])
+    body_map = os.environ.get("ORION_CM4_BODY_MAP")
+    if body_map:
+        command.extend(["--body-map", body_map])
     kp_cross = os.environ.get("ORION_CM4_KP_CROSS")
     if kp_cross:
         command.extend(["--kp-cross", kp_cross])

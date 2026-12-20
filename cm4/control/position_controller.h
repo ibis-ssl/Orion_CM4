@@ -67,7 +67,16 @@ struct PositionControllerConfig
   float latency_comp_cross_s = -1.0f;
   // 直交方向の P ゲイン。0 以下（既定）で position_gain と同じ。
   float position_gain_cross = 0.0f;
+  // 機体座標の速度の写像 M（実際に進む速度 = M · 指令した速度、行優先 m00 m01 m10 m11）の逆行列。
+  // 重心の偏りなどで、指令した方向と実際に進む方向が機体の向きに対して違う機体の補正に使う。
+  // body_map_enabled が false（既定）なら何もしない。設定は setBodyVelocityMap() で行う。
+  bool body_map_enabled = false;
+  float body_map_inv[4] = {1.f, 0.f, 0.f, 1.f};
 };
+
+// 機体座標の速度の写像 M（実際 = M · 指令）から補正用の逆行列を作って config へ入れる。
+// M が単位行列から大きく外れるとき（各要素の差が 0.5 以上、行列式が 0.3 以下）や非有限値は拒否して false。
+bool setBodyVelocityMap(PositionControllerConfig * config, float m00, float m01, float m10, float m11);
 
 struct PositionControllerInput
 {
@@ -75,6 +84,9 @@ struct PositionControllerInput
   float target_global_pos[2] = {0.f, 0.f};   // byte 32..35
   // 経路追従で決めた、経路の進行方向（単位ベクトル）。経路方向と直交方向を分ける制御に使う。
   // has_path_direction が false（経路を使わないとき）は、従来どおり方向を分けない。
+  // 機体の向き（グローバル座標、ラジアン）。body_map の補正にだけ使う。
+  bool has_heading = false;
+  float heading = 0.f;
   bool has_path_direction = false;
   float path_direction[2] = {0.f, 0.f};
   float terminal_velocity_xy[2] = {0.f, 0.f};  // byte 24..27 (mode 4 の mode_args)
