@@ -392,6 +392,7 @@ void printUsage()
     "  --passthrough               mode 4 でも位置制御せず素通しする (A/B 比較用)\n"
     "  --path-follow               mode 4 の経路 (PATH_*) を使って目標点と通過速度を決める (既定は無効)\n"
     "  --kp / --decel / --tolerance                位置制御のゲイン・許容誤差\n"
+    "  --latency-comp-ms <ms>      速度指令から位置に反映されるまでの遅れの補償 (既定 0 = 無効)\n"
     "  --command-timeout-ms / --feedback-timeout-ms  安全停止までの無通信時間\n"
     "  --debug                     UART へ送らず 72 バイトを 16 進表示する\n"
     "  -h, --help                  この表示\n",
@@ -462,6 +463,8 @@ int main(int argc, char * argv[])
   control_config.position_gain = getFloatOption(argc, argv, "--kp", control_config.position_gain);
   control_config.deceleration = getFloatOption(argc, argv, "--decel", control_config.deceleration);
   control_config.position_tolerance = getFloatOption(argc, argv, "--tolerance", control_config.position_tolerance);
+  // 速度指令から位置に反映されるまでの遅れの補償 [ms]。0 で無効。設定パケットでは変わらない（起動時のみ）。
+  control_config.latency_comp_s = getFloatOption(argc, argv, "--latency-comp-ms", 0.f) * 0.001f;
   control_config.command_timeout_ms = (uint32_t)getIntOption(argc, argv, "--command-timeout-ms", (int)control_config.command_timeout_ms);
   control_config.feedback_timeout_ms = (uint32_t)getIntOption(argc, argv, "--feedback-timeout-ms", (int)control_config.feedback_timeout_ms);
   // --kp / --decel / --tolerance は起動時の初期値。crane が設定パケットを送ってくると
@@ -840,8 +843,8 @@ int main(int argc, char * argv[])
         orion::PathCommand path_cmd;
         decodePathCommand(reinterpret_cast<const uint8_t *>(latest_cmd), &path_cmd);
         orion::PathFollowInput path_in;
-        path_in.current_pos[0] = feedback_pos[0];
-        path_in.current_pos[1] = feedback_pos[1];
+        // 経路上の射影と制動も、位置制御と同じ遅延補償済みの予測位置で行う。
+        orion::predictPosition(control_state, control_config, feedback_pos, (uint64_t)now_ms, path_in.current_pos);
         path_in.linear_velocity_limit = cmd.linear_velocity_limit;
         path_in.feedback_time_ms = (uint64_t)feedback_time_ms;
         path_in.now_ms = (uint64_t)now_ms;

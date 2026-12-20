@@ -256,6 +256,9 @@ bool parseOptions(int argc, char * argv[], Options * o)
     } else if (a == "--decel") {
       if (!next(&v)) return false;
       o->control.deceleration = atof(v);
+    } else if (a == "--latency-comp-ms") {
+      if (!next(&v)) return false;
+      o->control.latency_comp_s = atof(v) * 0.001f;
     } else if (a == "--tolerance") {
       if (!next(&v)) return false;
       o->control.position_tolerance = atof(v);
@@ -828,8 +831,7 @@ int main(int argc, char * argv[])
         orion::PathCommand path_cmd;
         decodePathCommand(st.command, &path_cmd);
         orion::PathFollowInput path_in;
-        path_in.current_pos[0] = st.feedback_pos[0];
-        path_in.current_pos[1] = st.feedback_pos[1];
+        orion::predictPosition(st.control_state, opt.control, st.feedback_pos, now_ms, path_in.current_pos);
         path_in.linear_velocity_limit = cmd.linear_velocity_limit;
         path_in.feedback_time_ms = st.feedback_time_ms;
         path_in.now_ms = now_ms;

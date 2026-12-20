@@ -30,6 +30,7 @@ crane は位置指令（mode 4）を送り、CM4 が位置制御ループを閉�
 | `derivative_gain`（kd） | 0 | 設定パケット |
 | `deceleration` | 3.0 m/s² | `--decel`、設定パケット |
 | `position_tolerance` | 0.01 m | `--tolerance`、設定パケット |
+| `latency_comp_s` | 0（無効） | `--latency-comp-ms`（起動時のみ。設定パケットでは変わらない）。実機は環境変数 `ORION_CM4_LATENCY_COMP_MS` |
 | `integral_velocity_limit` | 0.5 m/s | 変更不可 |
 
 安全停止の閾値とCLI指定の扱いは[システムの停止判定](../specs/common/safety_stop.md)を参照する。
@@ -51,6 +52,16 @@ v = clampNorm(v, min(linear_velocity_limit, 制動エンベロープ))
 
 - `v_meas` は feedback の位置を時間微分し、一次遅れフィルタをかけた実測速度。
 - 出力は mode 3 の極座標（`target_global_velocity_r = |v|`、`target_global_velocity_theta = atan2(vy, vx)`）にして OrionMain へ送る。
+
+### 遅延補償
+
+速度指令を出してから実際の位置に反映されるまでには遅れがある。この間に出した指令の移動量を現在位置へ足した予測位置 `p̂ = current_pos + Σ v_cmd·Δt`（過去 `latency_comp_s` 秒）で、**P 項と制動エンベロープ**を計算する。制動エンベロープが支配的な条件（経路追従の終端で `path_deceleration` の速度に余裕がないとき）では、遅れがそのまま「速度 × 遅れ」の行き過ぎになるためである。
+
+- 到達判定（`AtTarget`）と積分は実位置のまま。予測位置で判定すると、走行中に予測が目標へ入った時点で速度 0 になり、手前で止まる。
+- 履歴は `PositionControllerState` の固定長リングバッファ（5 ms 間隔・128 点）。安全停止と `AtTarget` で捨てる。既定の 0 では記録もせず、従来と同じ出力になる。
+- 経路追従へも同じ予測位置を渡す（`predictPosition()`）。
+- 範囲は 0〜0.4 s。範囲外（負・NaN）は 0 とみなす。
+- 位置 `current_pos`（G474 の `vision_based_position`）は、Vision の遅れ分の odom 移動量が加算済み。Vision の遅れ（約 110 ms）はここで補償されており、`latency_comp_s` が打ち消すのは指令から実速度に反映されるまでの残りの遅れである。Tracker 速度で測った制動の遅れ（0.2〜0.28 s）をそのまま入れてはならない（Vision の遅れの二重補償になる）。
 
 ### PID
 
