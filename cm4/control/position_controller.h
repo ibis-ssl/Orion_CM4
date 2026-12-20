@@ -54,6 +54,13 @@ struct PositionControllerConfig
   // CLI オプションを生やしていないのは、実機と食い違った値を現地で設定できて
   // しまうと「CM4 は走らせているのに G474 は止めている」状態を作れるからである。
   uint32_t vision_age_limit_ms = 500;
+  // 速度指令から実際の位置に反映されるまでの遅れ [s]。0 で無効（既定。従来と同じ出力になる）。
+  //
+  // 位置 current_pos は G474 が Vision の遅れ分の odom 移動量を足した外挿値で、指令への応答は
+  // 速いが、指令から実速度が追従し終わるまでの遅れ（Main の加減速ランプ・UART・路面）は残る。
+  // この遅れの間に出した速度指令の移動量を現在位置へ足した予測位置で、P 項と制動エンベロープを
+  // 計算する。到達判定と積分は実位置のまま。許容範囲は 0..kMaxLatencyCompS。
+  float latency_comp_s = 0.0f;
 };
 
 struct PositionControllerInput
@@ -118,9 +125,20 @@ constexpr float kImplausibleMagnitude = 32.0f;
 // 微分先行形で使う実測速度の 1 次ローパス時定数 [s]。
 constexpr float kDerivativeFilterTimeConstantS = 0.02f;
 
+// 遅延補償に使う速度指令の履歴の大きさと記録間隔。間隔 × 点数が kMaxLatencyCompS を超えること。
+constexpr int kCommandHistorySize = 128;
+constexpr uint64_t kCommandHistoryPeriodMs = 5;
+constexpr float kMaxLatencyCompS = 0.4f;
+
 // 積分・微分の状態。呼び出し側がロボットごとに所有する。
 struct PositionControllerState
 {
+  // 出力した速度指令（グローバル座標 [m/s]）の履歴。latency_comp_s > 0 のときだけ記録する。
+  uint64_t history_time_ms[kCommandHistorySize] = {};
+  float history_vx[kCommandHistorySize] = {};
+  float history_vy[kCommandHistorySize] = {};
+  int history_head = 0;   // 次に書く位置
+  int history_count = 0;  // 有効な点数
   float integral[2] = {0.f, 0.f};
   float measured_velocity[2] = {0.f, 0.f};
   float last_pos[2] = {0.f, 0.f};
@@ -144,6 +162,12 @@ struct PositionControllerOutput
 
 // crane からのパケットが途絶したか。
 bool isCommandStale(bool has_command, uint64_t command_time_ms, uint64_t now_ms, const PositionControllerConfig & config);
+
+// 遅延補償の予測位置 = current_pos + 過去 latency_comp_s 秒に出した速度指令の移動量。
+// latency_comp_s <= 0 のときは current_pos をそのまま返す。経路追従の入力にも同じ位置を使うこと。
+void predictPosition(
+  const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2],
+  uint64_t now_ms, float predicted[2]);
 
 // 位置指令から速度指令を計算する。
 PositionControllerOutput computePositionControl(
