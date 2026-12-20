@@ -52,13 +52,14 @@ struct AtlasStrategy {
 
   // 各輪の等価角2候補を最大16通り評価する。0度に近い候補を優先し、
   // 隣接輪が同じ側の端に同時に到達しそうなら対角の組に分散する。
-  void select_neutral() {
+  void select_neutral(bool requested=false) {
     double best = INFINITY;
     for (unsigned mask=0; mask<16; ++mask) {
       double choice[4], cost = 0;
       bool allowed = true;
       for (int i=0; i<4; ++i) {
-        bool wound = std::abs(angle[i]) > M_PI;
+        // 明示要求では180°未満でも、等価角の方が中立に近い軸を対象にする。
+        bool wound = std::abs(angle[i]) > (requested ? M_PI/2 : M_PI);
         double t = wound ? std::remainder(double(angle[i]),M_PI) : angle[i];
         if (mask & (1U<<i)) {
           t -= std::copysign(M_PI,t);
@@ -99,8 +100,19 @@ struct AtlasStrategy {
     }
   }
 
+  bool at_neutral() const {
+    for (int i=0;i<4;++i)
+      if (std::abs(angle[i]*1000-neutral[i]) > 1000*M_PI/12) return false;
+    return true;
+  }
+
   bool plan(uint8_t *p, long long now) {
+    enum { Auto=0, Inhibit=1, Request=2 };
+    const auto policy = p[49];
+    p[49] = 0;  // 上位専用。異常・停止時もMainへ転送しない。
     p[44] = 0;
+    if (p[40]==1 && policy>Request) { reset(); return false; }
+    const bool moving_command = raw(p+24)!=32767;
     if (p[28]=='A' && p[29]=='2') {
       if (!(p[22]&8) && (!valid || now-stamp>40 || !ranged || now-range_stamp>40)) {
         reset(); return false;
@@ -122,16 +134,16 @@ struct AtlasStrategy {
     // 静止中は同じ車輪軸方向で中立に近い角度を固定する。
     double heading = (raw(p+8)-32767)*M_PI/32767 - yaw*M_PI/180;
     // 操舵で生じる受動回転・方位変化と、新しい操作を区別する。
-    if (raw(p+24)!=32767 || winding_heading!=raw(p+8)) {
+    if (moving_command || raw(p+24)!=32767 || winding_heading!=raw(p+8)) {
       winding = finished = false;
       winding_heading = raw(p+8);
       quiet = -1;
     }
-    if (winding) {
-      bool reached = true;
-      for (int i=0;i<4;++i)
-        reached &= std::abs(angle[i]*1000-neutral[i]) <= 1000*M_PI/12;
-      if (!reached) aligned = -1;
+    if (policy==Inhibit || moving_command) {
+      winding = false;
+      quiet = -1;
+    } else if (winding) {
+      if (!at_neutral()) aligned = -1;
       else if (aligned<0) aligned = now;
       // 同じ停止中に反復させない。固着時も通常の方位制御へ戻す。
       if ((aligned>=0 && now-aligned>=80) || now-started>=2000) {
@@ -143,9 +155,10 @@ struct AtlasStrategy {
       quiet = -1;
     } else if (quiet<0) {
       quiet = now;
-    } else if (now-quiet>=250 && outside) {
-      select_neutral();
-      winding = true;
+    } else if (now-quiet>=250 && (outside || policy==Request)) {
+      select_neutral(policy==Request);
+      finished = at_neutral();
+      winding = !finished;
       started = now;
       aligned = -1;
     }

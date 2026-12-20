@@ -102,6 +102,33 @@ int main() {
   assert(p[44] && !s.plan(p,3600) && !s.winding);
   s.reset();
 
+  // 明示要求だけが±135°を∓45°に戻す。受信ごとに方針を指定する。
+  for (int i=0;i<4;++i) word(f+100+2*i,32767+(i<2?2458:-2458));
+  auto policy=[&](int ms,int value) {
+    p[49]=value;
+    bool ok=update(ms);
+    assert(!p[49]);
+    return ok;
+  };
+  assert(policy(0,0) && policy(300,0) && !p[44]);
+  assert(policy(302,2) && p[44] && std::abs(angle(0)+785)<2 && std::abs(angle(3)-785)<2);
+  assert(policy(304,1) && !p[44]);
+  assert(policy(700,1) && !p[44]);
+  assert(policy(702,2) && policy(951,2) && !p[44]);
+  assert(policy(952,2) && p[44]);
+  assert(!policy(954,3) && !p[44] && !s.winding);
+  assert(!policy(956,255));
+  word(p+24,33067);
+  assert(policy(960,2) && !p[44]);
+  word(p+24,32767);
+  assert(policy(980,0) && policy(1300,0) && !p[44]);
+  for (int i=0;i<4;++i) word(f+100+2*i,32767);
+  assert(policy(1302,2) && !p[44] && s.finished);
+  s.reset();
+  for (int i=0;i<4;++i) word(f+100+2*i,32767+6553);
+  assert(policy(0,1) && policy(300,1) && !p[44]);
+  s.reset();
+
   // ±πの折り返しを通る連続旋回。指令の重複で予測角速度を変えない。
   r[6]=15; r[2]=feedbackCrc8(r+3,21);
   word(p+24,35767);

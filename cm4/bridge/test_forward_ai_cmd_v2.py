@@ -249,6 +249,7 @@ class ForwardAiCmdV2Test(unittest.TestCase):
         bridge = self.start(12760, extra_args=["--machine", "atlas"])
         cmd = bytearray(build_command(1, 5, flags=0x20))
         struct.pack_into(">HH2sBB4HBH", cmd, 24, 33067, 32767, b"A1", 0, 255, *([32767]*4), 1, 150)
+        cmd[49] = 0
         fb = bytearray(build_feedback(0, 0))
         fb[1] = 0xeb
         struct.pack_into(">4H", fb, 100, 36044, 32767, 32767, 32767)
@@ -272,7 +273,7 @@ class ForwardAiCmdV2Test(unittest.TestCase):
         cmd = bytearray(build_command(1, 5, flags=0x20))
         struct.pack_into(">H", cmd, 12, 37767)
         struct.pack_into(">HH2sBB4HBH", cmd, 24, 35767, 32767, b"A2", 0, 153, *([32767]*4), 1, 150)
-        cmd[45:49] = bytes([2, 0, 80, 0])
+        cmd[45:50] = bytes([2, 0, 80, 0, 2])
         fb = bytearray(build_feedback(0, 0))
         fb[1] = 0xeb
         struct.pack_into(">4H", fb, 100, *([32767]*4))
@@ -285,29 +286,42 @@ class ForwardAiCmdV2Test(unittest.TestCase):
         time.sleep(.1)
         frame = bridge.frames()[-1]
         self.assertEqual(bytes(frame[24:32]), struct.pack(">HH2sBB", 33267, 32767, b"A1", 255, 153))
-        self.assertEqual(bytes(frame[45:49]), bytes(4))
+        self.assertEqual(bytes(frame[45:50]), bytes(5))
+        self.assertEqual(frame[44], 0)
         cmd[1] = 2
         bridge.send_command(cmd)
         time.sleep(.1)
         self.assertEqual(bridge.frames()[-1][FLAGS], 8)
 
     def test_atlas_unwind_and_stop(self):
+        self.check_unwind(b"A1", 6553, 0, 0)
+
+    def test_atlas_requested_unwind(self):
+        self.check_unwind(b"A2", 2458, 2, -785)
+
+    def check_unwind(self, mode, offset, policy, target):
         # 実機と別ポートの疑似UARTで、速度ゼロを保ったときだけ巻き戻す。
         bridge = self.start(12780, extra_args=["--machine", "atlas"])
         cmd = bytearray(build_command(1, 5, flags=0x20))
         cmd[8:12] = bytes([127, 255, 0, 0])
-        struct.pack_into(">HH2sBB4HBHBB", cmd, 24, 32767, 32767, b"A1", 255, 153,
+        struct.pack_into(">HH2sBB4HBHBB", cmd, 24, 32767, 32767, mode, 255, 153,
                          *([32767]*4), 1, 150, 20, 0)
+        cmd[45:50] = bytes([1 if mode == b"A2" else 0, 0, 0, 0, policy])
         fb = bytearray(build_feedback(0, 0))
         fb[1] = 0xeb
-        struct.pack_into(">4H", fb, 100, 39320, 26214, 32767, 32767)
+        struct.pack_into(">4H", fb, 100, 32767+offset, 32767-offset, 32767, 32767)
         fb[2] = feedback_crc8(fb)
         bounds = bytearray(struct.pack("<8B8h", 171, 238, 0, 1, fb[4], fb[3], 15, 0,
                                       -8330,8330,-8342,8342,-8351,8351,-8320,8320))
         bounds[2] = frame_crc8(bounds)
-        for i in range(1, 24):
+        for i in range(1, 26):
             cmd[1] = i
             if i == 23:
+                cmd[49] = 1
+            if i == 24:
+                cmd[49] = 3
+            if i == 25:
+                cmd[49] = 0
                 cmd[22] = 40
             for data in (fb, bounds):
                 bridge.tx.sendto(data, ("127.0.0.1", bridge.feedback_port))
@@ -315,8 +329,12 @@ class ForwardAiCmdV2Test(unittest.TestCase):
             time.sleep(.02)
         frames = bridge.frames()
         self.assertEqual(frames[0][44], 0)
-        self.assertEqual(frames[-2][44], 1)
-        self.assertAlmostEqual(int.from_bytes(frames[-2][32:34], "big"), 32767, delta=2)
+        self.assertTrue(all(frame[49] == 0 for frame in frames))
+        self.assertEqual(frames[-4][44], 1)
+        self.assertAlmostEqual(int.from_bytes(frames[-4][32:34], "big"), 32767+target, delta=2)
+        self.assertEqual(frames[-3][44], 0)
+        self.assertEqual(frames[-3][FLAGS], 32)
+        self.assertEqual(frames[-2][FLAGS], 8)
         self.assertEqual(frames[-1][44], 0)
         self.assertEqual(frames[-1][FLAGS], 40)
 
