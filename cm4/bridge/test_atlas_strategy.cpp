@@ -3,6 +3,23 @@
 #include <cassert>
 
 int main() {
+  AtlasStrategy group;
+  for (int i=0;i<4;++i) {
+    group.angle[i]=445*M_PI/180;
+    group.lower[i]=-8000;
+    group.upper[i]=8000;
+  }
+  group.select_neutral();
+  for (int i=0;i<4;++i) {
+    int t=group.neutral[i];
+    assert(t==1484 || t==-1658);
+    assert(t*group.neutral[(i+1)%4]<0);
+  }
+  group.lower[0]=-1500;
+  group.angle[2]=2*M_PI;
+  group.select_neutral();
+  assert(group.neutral[0]==1484 && group.neutral[2]==0);
+
   AtlasStrategy s;
   uint8_t f[128]{}, r[24]={0xab,0xee,0,1,4,2,15,0}, p[64]{};
   f[4]=4; f[3]=2; p[28]='A'; p[29]='1'; p[40]=1; p[22]=32;

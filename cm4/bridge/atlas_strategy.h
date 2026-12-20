@@ -50,6 +50,41 @@ struct AtlasStrategy {
 
   static int raw(const uint8_t *p) { return 256*p[0] + p[1]; }
 
+  // 各輪の等価角2候補を最大16通り評価する。0度に近い候補を優先し、
+  // 隣接輪が同じ側の端に同時に到達しそうなら対角の組に分散する。
+  void select_neutral() {
+    double best = INFINITY;
+    for (unsigned mask=0; mask<16; ++mask) {
+      double choice[4], cost = 0;
+      bool allowed = true;
+      for (int i=0; i<4; ++i) {
+        bool wound = std::abs(angle[i]) > M_PI;
+        double t = wound ? std::remainder(double(angle[i]),M_PI) : angle[i];
+        if (mask & (1U<<i)) {
+          t -= std::copysign(M_PI,t);
+          if (!wound || std::abs(t)>110*M_PI/180) { allowed=false; break; }
+        }
+        int mrad = std::lround(t*1000);
+        if (wound && (mrad<lower[i] || mrad>upper[i])) { allowed=false; break; }
+        choice[i] = t;
+        cost += std::abs(t) + .03*std::abs(t-angle[i]);
+        for (int j=0; j<i; ++j) {
+          if (t*choice[j]<=0) continue;
+          double end_i = (t>0 ? upper[i] : lower[i])*.001;
+          double end_j = (t>0 ? upper[j] : lower[j])*.001;
+          double gap = std::abs((end_i-t)-(end_j-choice[j]));
+          cost += (i-j==2 ? .10 : .50)*std::max(0.,1-gap/(M_PI/3));
+        }
+      }
+      if (allowed && cost<best) {
+        best=cost;
+        for (int i=0; i<4; ++i) neutral[i]=std::lround(1000*choice[i]);
+      }
+    }
+    if (!std::isfinite(best))
+      for (int i=0;i<4;++i) neutral[i]=std::lround(angle[i]*1000);
+  }
+
   void observe(const char *frame, long long now) {
     auto p = reinterpret_cast<const uint8_t *>(frame);
     cycle = p[4]; echo = p[3];
@@ -109,10 +144,7 @@ struct AtlasStrategy {
     } else if (quiet<0) {
       quiet = now;
     } else if (now-quiet>=250 && outside) {
-      for (int i=0;i<4;++i) {
-        neutral[i] = std::lround(1000*(std::abs(angle[i])>M_PI ?
-            std::remainder(double(angle[i]),M_PI) : double(angle[i])));
-      }
+      select_neutral();
       winding = true;
       started = now;
       aligned = -1;

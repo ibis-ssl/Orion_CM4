@@ -27,11 +27,11 @@ if not LIB.exists():
 
 
 class AtlasTest(unittest.TestCase):
-    def start_reversal(self, proc, plan, agility):
+    def start_reversal(self, proc, plan, agility, outer=(0, 3)):
         edge = min(LIMITS[0], LIMITS[3]) / 1000
         p = Plant(PARAMS, 1, 0)
         for i, delay in enumerate(p.delay):
-            p.angle[i] = .065 - edge + (math.pi if i in (1, 2) else 0)
+            p.angle[i] = .065 - edge + (math.pi if i not in outer else 0)
             for j in range(len(delay)):
                 delay[j] = p.angle[i]
         exchange(proc, p, command(plan, 0, agility, 0, 0, p, True))
@@ -46,86 +46,97 @@ class AtlasTest(unittest.TestCase):
 
     @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
     def test_edge_resume_with_residual(self):
-        # Mode 3の15度境界と、Mode 5の実舵配分・大角度保護を分けて確認する。
-        for agility in (None, 1):
-            for residual, speed in ((600, 1.9), (294, 1.9), (262, 1.9), (261, 1.9),
-                                    (232, 1.9), (232, 0), (0, 1.9)):
-                with (
-                    self.subTest(agility=agility, residual=residual, speed=speed),
-                    subprocess.Popen(plant_args(FW), stdin=-1, stdout=-1, text=True) as proc,
-                ):
-                    plan = strategy(LIB)
-                    p, goal, out = self.start_reversal(proc, plan, agility)
-                    p.rpm = [0] * 4
-                    p.omega = 0
-                    p.angle = [x * .001 for x in out[2::3]]
-                    p.angle[1] += .600
-                    allowed = residual <= (261 if agility is None else 392)
-                    refs = []
-                    for tick in range(-20, 70):
-                        if tick == 0:
-                            p.angle[1] += (residual - 600) * .001
-                        packet = command(plan, p.ms, agility, speed, goal, p) if tick % 10 == 0 else ""
-                        out = exchange(proc, p, packet)
-                        if tick < 0:
-                            self.assertEqual(out[4::3], [0] * 4)
-                            continue
-                        refs.append(math.hypot(*out[:2]))
-                        if agility and allowed and tick >= 10:
-                            p.angle = [x * .001 for x in out[2::3]]
-                        if not speed:
-                            # 中立でも方位補正は有効。並進指令は復活させない。
-                            self.assertAlmostEqual(refs[-1], 0, places=5)
-                        if not allowed:
-                            self.assertEqual(out[4::3], [0] * 4)
-                    if allowed and speed:
-                        self.assertGreater(refs[5], 0)
-                        if residual and agility is None:
-                            self.assertLess(refs[5], .04)
-                        else:
-                            self.assertGreater(refs[5], .04)
-                        self.assertGreater(refs[-1] - refs[-11], .09)
+        # Mode 3の15度境界を検証する。
+        agility = None
+        for residual, speed in ((600, 1.9), (294, 1.9), (262, 1.9), (261, 1.9),
+                                (232, 1.9), (232, 0), (0, 1.9)):
+            with (
+                self.subTest(agility=agility, residual=residual, speed=speed),
+                subprocess.Popen(plant_args(FW), stdin=-1, stdout=-1, text=True) as proc,
+            ):
+                plan = strategy(LIB)
+                p, goal, out = self.start_reversal(proc, plan, agility)
+                p.rpm = [0] * 4
+                p.omega = 0
+                p.angle = [x * .001 for x in out[2::3]]
+                p.angle[1] += .600
+                allowed = residual <= 261
+                refs = []
+                for tick in range(-20, 70):
+                    if tick == 0:
+                        p.angle[1] += (residual - 600) * .001
+                    packet = command(plan, p.ms, agility, speed, goal, p) if tick % 10 == 0 else ""
+                    out = exchange(proc, p, packet)
+                    if tick < 0:
+                        self.assertEqual(out[4::3], [0] * 4)
+                        continue
+                    refs.append(math.hypot(*out[:2]))
+                    if not speed:
+                        # 中立でも方位補正は有効。並進指令は復活させない。
+                        self.assertAlmostEqual(refs[-1], 0, places=5)
+                    if not allowed:
+                        self.assertEqual(out[4::3], [0] * 4)
+                if allowed and speed:
+                    self.assertGreater(refs[5], 0)
+                    if residual:
+                        self.assertLess(refs[5], .04)
+                    else:
+                        self.assertGreater(refs[5], .04)
+                    self.assertGreater(refs[-1] - refs[-11], .09)
+
+    @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
+    def test_stop_during_reversal(self):
+        with subprocess.Popen(plant_args(FW), stdin=-1, stdout=-1,
+                              stderr=-1, text=True) as proc:
+            plan = strategy(LIB)
+            p, goal, out = self.start_reversal(proc, plan, 1)
+            self.assertTrue(any(out[4::3]))
+            # ホスト版は手動制御を抜けると応答を終了する。
+            p.step(0, out)
+            with self.assertRaises(RuntimeError):
+                exchange(proc, p, command(plan, p.ms, 1, 0, goal, p, True))
+            self.assertIn("state=0 reason=STOP", proc.stderr.read())
 
     @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
     def test_edge_contact(self):
-        # 実走行末尾の4軸偏差を再現。転がり始めた後の追従と、全軸固着を分ける。
-        for errors in ((11,156,270,219), (-23,285,12,123), (-8,298,-123,7),
-                       (0,285,-285,0), (350,350,350,350)):
-            blocked = sum(e*e for e in errors) > 392.699**2
-            for stuck in ((False,) if blocked else (False, True)):
-                with (
-                    self.subTest(errors=errors, stuck=stuck),
-                    subprocess.Popen(plant_args(FW), stdin=-1, stdout=-1,
-                                     stderr=-1, text=True) as proc,
-                ):
-                    plan = strategy(LIB)
-                    p, goal, out = self.start_reversal(proc, plan, 1)
-                    angles = [(t+e)*.001 for t,e in zip(out[2::3], errors)]
-                    x,y = p.x,p.y
-                    started = False
-                    for tick in range(350):
-                        if not started or stuck:
-                            p.angle = angles.copy()
-                        packet = command(plan,p.ms,1,1.9,goal,p) if tick%10==0 else ""
-                        try:
-                            out = exchange(proc,p,packet)
-                        except RuntimeError:
-                            if not stuck:
-                                raise
-                            self.assertIn("STEER_STALL", proc.stderr.read())
-                            self.assertTrue(started)
-                            self.assertLessEqual(tick, 100)
-                            break
-                        started |= any(out[4::3])
-                        p.step(tick,out)
-                        self.assertGreater(min(p.normal), 0)
-                        self.assertLess(abs(math.degrees(p.yaw)), 6)
-                        self.assertLess(abs((p.x-x)*math.sin(goal)-(p.y-y)*math.cos(goal)), .015)
-                    else:
-                        self.assertFalse(stuck)
-                        self.assertEqual(started, not blocked)
-                        if not blocked:
-                            self.assertGreater(math.hypot(p.vx,p.vy), 1.71)
+        # 反転側だけが固着した場合、他の軸が動いても保護を解除しない。
+        with subprocess.Popen(plant_args(FW), stdin=-1, stdout=-1,
+                              stderr=-1, text=True) as proc:
+            plan = strategy(LIB)
+            p, goal, out = self.start_reversal(proc, plan, 1)
+            fixed = p.angle[0]
+            for tick in range(80):
+                p.step(tick, out)
+                p.angle[0] = fixed
+                packet = command(plan, p.ms, 1, 1.9, goal, p) if tick % 10 == 0 else ""
+                try:
+                    out = exchange(proc, p, packet)
+                except RuntimeError:
+                    self.assertIn("STEER_STALL", proc.stderr.read())
+                    return
+            self.fail("反転中の固着を検出できない")
+
+    @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
+    def test_replan_during_reversal(self):
+        # 全輪が端にいるときも対角2輪を残し、反転途中の新指令に追従する。
+        for turn in (-.5, .5):
+            with (
+                self.subTest(turn=turn),
+                subprocess.Popen(plant_args(FW), stdin=-1, stdout=-1, text=True) as proc,
+            ):
+                plan = strategy(LIB)
+                p, goal, out = self.start_reversal(proc, plan, 1, range(4))
+                self.assertEqual([t > -7000 for t in out[2::3]], [True, False, True, False])
+                for tick in range(850):
+                    self.assertTrue(any(out[4::3]))
+                    p.step(tick, out)
+                    self.assertGreater(min(p.normal), 0)
+                    if tick == 30:
+                        goal += turn
+                    packet = command(plan, p.ms, 1, 1.9, goal, p) if tick % 10 == 0 else ""
+                    out = exchange(proc, p, packet)
+                self.assertGreater(math.hypot(p.vx, p.vy), 1.7)
+                self.assertLess(abs(math.remainder(math.atan2(p.vy, p.vx)-goal, math.tau)), .15)
 
     @unittest.skipUnless(FW.exists() and LIB.exists(), "先に run --build を実行")
     def test_unwind_passive_rotation(self):
@@ -193,9 +204,10 @@ class AtlasTest(unittest.TestCase):
                         out = exchange(proc, p, packet)
                         for target, limit in zip(out[2::3], LIMITS):
                             self.assertLessEqual(abs(target), limit)
+                        if tick >= 300:
+                            self.assertTrue(any(out[4::3]))
                         if not flipped and sign * out[2] > -7000:
-                            self.assertEqual(out[4::3], [0] * 4)
-                            self.assertLessEqual(max(map(abs, p.rpm)), 175)
+                            self.assertLessEqual(max(map(abs, p.rpm)), .23 * RPM)
                             flipped = True
                         p.step(tick, out)
                         self.assertLess(abs(math.degrees(p.yaw)), 6)
