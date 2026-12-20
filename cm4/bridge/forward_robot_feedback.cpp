@@ -149,6 +149,26 @@ int main(int argc, char * argv[])
   loopback_addr.sin_addr.s_addr = inet_addr("127.0.0.1");
   printf("loopback : 127.0.0.1:%d (ai_cmd_v2.out の位置制御ループ用)\n", 50000 + machine_number);
 
+  // 【計測専用ブランチ】multicast 配信と同じ 128B を、直後に PC へ unicast でも送る。
+  // 同一パケットを PC で突き合わせ、multicast と unicast の遅延・ジッタ・欠落を比較する。
+  // 宛先は FEEDBACK_UNICAST_TO（"off" で無効）。既定は開発 PC。ポートは 51000 + machine_number。
+  struct sockaddr_in uni_addr;
+  memset(&uni_addr, 0, sizeof(uni_addr));
+  bool uni_enabled = false;
+  {
+    const char * env = std::getenv("FEEDBACK_UNICAST_TO");
+    const char * target = (env && *env) ? env : "192.168.20.41";
+    if (strcmp(target, "off") != 0) {
+      uni_addr.sin_family = AF_INET;
+      uni_addr.sin_port = htons(51000 + machine_number);
+      uni_enabled = inet_pton(AF_INET, target, &uni_addr.sin_addr) == 1;
+      printf("measure unicast : %s:%d enabled=%d\n", target, 51000 + machine_number, uni_enabled);
+    }
+  }
+  auto send_uni = [&](const void * data, size_t len) {
+    if (uni_enabled) sendto(sock, data, len, 0, (struct sockaddr *)&uni_addr, sizeof(uni_addr));
+  };
+
   sockaddr_in status_addr = addr;
   status_addr.sin_port = htons(50300 + machine_number);  // 50400 + 機体番号
   FeedbackStream stream;
@@ -162,10 +182,12 @@ int main(int argc, char * argv[])
           odometry.update(frame,local,wire,diag);
           sendto(sock, local, sizeof local, 0, (struct sockaddr *)&loopback_addr, sizeof(loopback_addr));
           sendto(sock, wire, sizeof wire, 0, (struct sockaddr *)&addr, sizeof(addr));
+          send_uni(wire, sizeof wire);
           sendto(sock, diag, sizeof diag, 0, (struct sockaddr *)&status_addr, sizeof(status_addr));
           return;
         }
         sendto(sock, frame, PACKET_SIZE, 0, (struct sockaddr *)&addr, sizeof(addr));
+        send_uni(frame, PACKET_SIZE);
         sendto(sock, frame, PACKET_SIZE, 0, (struct sockaddr *)&loopback_addr, sizeof(loopback_addr));
       }, [&](const uint8_t * frame) {
         if (frame[1] == 0xef) { odometry.prefix(frame); return; }
