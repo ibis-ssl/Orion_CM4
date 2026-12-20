@@ -218,6 +218,21 @@ def check_services(port):
                 raise RuntimeError(f"{unit} の停止を確認してください")
 
 
+def show_can_status(link):
+    # ステアの転送中・中断後はMainが他基板の照会を禁止するため状態だけを読む。
+    statuses = {}
+    for target in (STEER0, STEER1, POWER):
+        statuses[target] = link.ask(target)
+        print(target, statuses[target])
+    if any(statuses[t].state in (STAGING, RUNNING, FAILED) for t in (STEER0, STEER1)):
+        print("ステアの更新状態を確認してください。電源版の再照会を省略しました")
+    elif statuses[POWER].state == IDLE:
+        link.ask(POWER, VERSION)
+        time.sleep(.3)
+        version = link.ask(POWER)
+        print("power version", version if version.build else "未取得")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", default="/dev/ttyAML1")
@@ -239,13 +254,7 @@ def main():
         port.reset_input_buffer()
         print("current", link.ask(MAIN), flush=True)
         if args.action == "info":
-            for target in (STEER0, STEER1, POWER):
-                print(target, link.ask(target))
-            if link.ask(POWER).state == IDLE:
-                link.ask(POWER, VERSION)
-                time.sleep(.3)
-                version = link.ask(POWER)
-                print("power version", version if version.build else "未取得")
+            show_can_status(link)
         elif args.action == "restart":
             before = link.ask(MAIN)
             link.ask(MAIN, RESTART, before.crc)

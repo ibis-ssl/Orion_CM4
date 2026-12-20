@@ -20,6 +20,14 @@ def image(base, power=False):
 
 
 class AtlasTest(unittest.TestCase):
+    def test_info_during_recovery(self):
+        idle = u.Reply(0, 0, 0, 0, 0, 0, 0, 0, 0)
+        for state in (u.STAGING, u.RUNNING, u.FAILED):
+            link = Mock()
+            link.ask.side_effect = [idle._replace(state=state, step=23), idle, idle]
+            u.show_can_status(link)
+            self.assertEqual([c.args for c in link.ask.call_args_list], [(1,), (2,), (3,)])
+
     def test_frame(self):
         b = u.frame(2, u.DATA, 65535, 896, bytes(range(48)))
         self.assertEqual(len(b), 72)
