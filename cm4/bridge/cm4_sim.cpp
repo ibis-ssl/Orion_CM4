@@ -9,7 +9,8 @@
 //   sim :  crane --UDP:(12400+id) mode4--> cm4_sim --UDP:12346 mode3--> simulator-cli
 //
 // feedback は simulator-cli から 127.0.0.1:(50100+id) へ届き、実機の
-// robot_feedback.out と同じ multicast 224.5.20.(100+id):(50100+id) へ再配信する。
+// robot_feedback.out と同じく、購読パケット (specs/common/feedback_subscription.md) を
+// 送った相手へ unicast で再配信する。購読は機体別ポート (12360+id) で受ける。
 // 共通形式を検証し、位置制御にはその位置欄を使う。旧 Simulator 形式は明示指定で受ける。
 //
 // 【制約】制御則は cm4/control/position_controller.cpp を実機バイナリと
@@ -43,6 +44,7 @@
 #include "cm4_sim_feedback_adapter.h"
 #include "config_packet.h"
 #include "diag_packet.h"
+#include "feedback_subscribers.h"
 #include "path_follower.h"
 #include "path_packet.h"
 #include "robot_command_ops.h"
@@ -74,13 +76,13 @@ struct Options
   int feedback_port_base = 50100;
   // crane からの位置制御設定パケット (config_packet.h) を受けるポート。
   int config_port = orion::kDefaultConfigPort;
-  // 再配信先は入力ポートと独立。simulator-cli の feedback を別ポートで受けても、
-  // crane の crane_robot_receiver は 50100+id 固定なので再配信先は動かせない。
-  int feedback_relay_port_base = 50100;
+  // 購読パケットを受けるポート基準 (機体別に +id)。実機は 1 台 1 CM4 なので
+  // 12360 固定だが、sim は 1 プロセスで複数機を担当するので機体別にする。
+  int subscribe_port_base = orion::kFeedbackSubDefaultPort;
   int diag_port_base = orion::kDiagPortBase;
   // 入力形式は構成で指定し、チェックサムから推測しない。
   orion::sim_feedback::FeedbackFormat simulator_feedback_format = orion::sim_feedback::FeedbackFormat::Common;
-  // feedback 再配信の送出インタフェース。既定でループバックに固定する。
+  // 診断パケット multicast の送出インタフェース。既定でループバックに固定する。
   //
   // 省略して IP_MULTICAST_IF を設定しないと、OS は既定ルートのインタフェース
   // (開発 PC では Wi-Fi になりうる) を選ぶ。crane 側には multicast が Wi-Fi へ
@@ -120,14 +122,14 @@ void printUsage(const char * argv0)
     "  --feedback-port-base 50100 simulator-cli の --ibis-feedback-port-base と揃える\n"
     "  --simulator-feedback-format legacy|common\n"
     "                            Simulator feedback 入力形式 (既定: common)、自動判定なし\n"
-    "  --feedback-relay-port-base 50100\n"
-    "                            multicast 再配信の宛先ポート。crane の\n"
-    "                            crane_robot_receiver は 50100+id 固定なので通常は既定のまま\n"
+    "  --subscribe-port-base 12360\n"
+    "                            feedback 購読パケットを受けるポート基準 (12360+id)。\n"
+    "                            購読者 (crane・ツール) は購読パケットの送信元 ip:port へ unicast で届く\n"
     "  --diag-port-base 50300    CM4 診断パケット multicast の宛先ポート基準 (50300+id)\n"
-    "  --multicast-if <ip>       feedback 再配信の送出インタフェース (既定 127.0.0.1)\n"
+    "  --multicast-if <ip>       診断パケット multicast の送出インタフェース (既定 127.0.0.1)\n"
     "                            既定はループバック固定。multicast を Wi-Fi へ漏らさないため。\n"
     "                            実ネットワークへ出すときだけ明示する ('' で OS 任せ)\n"
-    "  --no-feedback-relay       multicast 再配信を行わない\n"
+    "  --no-feedback-relay       購読者への feedback 再配信を行わない\n"
     "  --rate-hz 1000            制御レート\n"
     "  --path-follow             mode 4 の経路 (PATH_*) で目標点と通過速度を決める (既定は無効)\n"
     "  --rx-delay-ms 0           crane -> CM4 経路への固定遅延\n"
@@ -209,9 +211,9 @@ bool parseOptions(int argc, char * argv[], Options * o)
     } else if (a == "--config-port") {
       if (!next(&v)) return false;
       o->config_port = atoi(v);
-    } else if (a == "--feedback-relay-port-base") {
+    } else if (a == "--subscribe-port-base") {
       if (!next(&v)) return false;
-      o->feedback_relay_port_base = atoi(v);
+      o->subscribe_port_base = atoi(v);
     } else if (a == "--diag-port-base") {
       if (!next(&v)) return false;
       o->diag_port_base = atoi(v);
@@ -423,8 +425,9 @@ struct RobotState
   orion::PositionControllerReason logged_reason = orion::PositionControllerReason::Ok;
   bool logged_reason_valid = false;
 
-  // feedback 再配信の宛先。id ごとに定数なので毎データグラム作り直さない。
-  struct sockaddr_in relay_dst = {};
+  // feedback の購読 (機体別ポートで受ける) と購読者テーブル。
+  int subscribe_sock = -1;
+  orion::FeedbackSubscribers subscribers;
 
   // 診断パケットと送信連番追跡の状態 (機体ごと)
   uint8_t feedback_check_counter = 0;
@@ -468,9 +471,7 @@ int makeUdpSocket(bool reuse_addr)
   }
   if (reuse_addr) {
     int on = 1;
-    // feedback ポートにのみ設定する。実機と同じポートマップのまま、同一ホスト上で
-    // cm4_sim の unicast bind (127.0.0.1:50100+id) と crane_robot_receiver の
-    // multicast bind (224.5.20.(100+i):50100+i) を同居させるために必要。
+    // feedback ポートにのみ設定する (simulator-cli からの unicast bind 127.0.0.1:50100+id)。
     if (setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) != 0) {
       perror("setsockopt(SO_REUSEADDR)");
     }
@@ -614,35 +615,15 @@ int main(int argc, char * argv[])
     if (robots[id].feedback_sock < 0) return 1;
   }
 
-  // feedback の multicast 再配信 (実機の robot_feedback.out と同じ)
+  // feedback の購読受付と unicast 再配信 (実機の robot_feedback.out と同じ契約)。
+  // 実機は 1 CM4 = 1 機体で 12360 固定。sim は 1 プロセスで複数機を担当するので +id にする。
   int relay_sock = -1;
   if (opt.feedback_relay) {
     relay_sock = makeUdpSocket(/*reuse_addr=*/false);
     if (relay_sock < 0) return 1;
-    const int loop = 1;  // 同一ホストの crane / host ツールへ届かせる
-    setsockopt(relay_sock, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof(loop));
-    if (!opt.multicast_if.empty()) {
-      // 失敗しても送出を続けると、上のコメントで閉じ込めたかった経路 (Wi-Fi への
-      // multicast 漏れ) へそのまま流れる。気付けるのは AP が落ちたときで、しかも
-      // 原因が cm4_sim だとは結び付かない。閉じ込めを要求された以上、ここは落とす。
-      // 「OS 任せ」を選びたいときは --multicast-if '' と明示する。
-      const in_addr_t ifaddr = inet_addr(opt.multicast_if.c_str());
-      if (setsockopt(relay_sock, IPPROTO_IP, IP_MULTICAST_IF, &ifaddr, sizeof(ifaddr)) != 0) {
-        fprintf(stderr, "setsockopt(IP_MULTICAST_IF, %s) に失敗しました: %s\n", opt.multicast_if.c_str(), strerror(errno));
-        fprintf(stderr, "  feedback 再配信が意図しないインタフェース (Wi-Fi など) へ漏れるので起動を中止します。\n");
-        fprintf(stderr, "  OS 任せで構わない場合は --multicast-if '' を明示してください。\n");
-        close(relay_sock);
-        return 1;
-      }
-    }
-
-    // 宛先は id ごとに定数。起動時に 1 回だけ作る。
     for (int id : opt.robot_ids) {
-      char group[32];
-      snprintf(group, sizeof(group), "224.5.20.%d", 100 + id);
-      robots[id].relay_dst.sin_family = AF_INET;
-      robots[id].relay_dst.sin_port = htons(static_cast<uint16_t>(opt.feedback_relay_port_base + id));
-      robots[id].relay_dst.sin_addr.s_addr = inet_addr(group);
+      robots[id].subscribe_sock = bindUdp("0.0.0.0", opt.subscribe_port_base + id, /*reuse_addr=*/false);
+      if (robots[id].subscribe_sock < 0) return 1;
     }
   }
 
@@ -661,7 +642,7 @@ int main(int argc, char * argv[])
   printf("  feedback 入力   : 127.0.0.1:%d+id\n", opt.feedback_port_base);
   printf("  feedback 入力形式: %s\n", opt.simulator_feedback_format == orion::sim_feedback::FeedbackFormat::Common ? "common" : "legacy");
   printf("  設定入力        : 0.0.0.0:%d (28B)\n", opt.config_port);
-  if (opt.feedback_relay) printf("  feedback 再配信 : 224.5.20.(100+id):%d+id\n", opt.feedback_relay_port_base);
+  if (opt.feedback_relay) printf("  feedback 購読   : 0.0.0.0:%d+id (購読者へ unicast 再配信)\n", opt.subscribe_port_base);
   printf("  担当スロット    :");
   for (int id : opt.robot_ids) printf(" %d", id);
   printf("\n");
@@ -730,9 +711,21 @@ int main(int argc, char * argv[])
     }
   };
 
-  // --- feedback をノンブロッキングで全部吸い出し、multicast へ再配信 ---
+  // --- feedback をノンブロッキングで全部吸い出し、購読者へ unicast 再配信 ---
   auto drainFeedback = [&]() {
     for (int id : opt.robot_ids) {
+      if (robots[id].subscribe_sock >= 0) {
+        uint8_t sbuf[64];
+        const double now_s = static_cast<double>(orion::monotonicNowMs()) * 1e-3;
+        while (true) {
+          struct sockaddr_in from = {};
+          socklen_t flen = sizeof(from);
+          const ssize_t sn = recvfrom(robots[id].subscribe_sock, sbuf, sizeof(sbuf), MSG_DONTWAIT, reinterpret_cast<struct sockaddr *>(&from), &flen);
+          if (sn < 0) break;
+          robots[id].subscribers.handle(sbuf, static_cast<size_t>(sn), from.sin_addr.s_addr, from.sin_port, now_s);
+        }
+        robots[id].subscribers.expire(now_s);
+      }
       while (true) {
         const ssize_t n = recv(robots[id].feedback_sock, fb, sizeof(fb), MSG_DONTWAIT | MSG_TRUNC);
         if (n < 0) break;
@@ -748,7 +741,13 @@ int main(int argc, char * argv[])
         robots[id].feedback_rx_mono_ms = orion::monotonicNowMs();
 
         if (relay_sock >= 0) {
-          sendto(relay_sock, crane_feedback, kFeedbackSize, 0, reinterpret_cast<struct sockaddr *>(&robots[id].relay_dst), sizeof(robots[id].relay_dst));
+          for (const auto & e : robots[id].subscribers.entries()) {
+            struct sockaddr_in dst = {};
+            dst.sin_family = AF_INET;
+            dst.sin_addr.s_addr = e.addr_be;
+            dst.sin_port = e.port_be;
+            sendto(relay_sock, crane_feedback, kFeedbackSize, 0, reinterpret_cast<struct sockaddr *>(&dst), sizeof(dst));
+          }
         }
       }
     }
@@ -1015,6 +1014,9 @@ int main(int argc, char * argv[])
   close(config_sock);
   close(out_sock);
   if (relay_sock >= 0) close(relay_sock);
+  for (int id : opt.robot_ids) {
+    if (robots[id].subscribe_sock >= 0) close(robots[id].subscribe_sock);
+  }
   for (int id : opt.robot_ids) {
     close(robots[id].in_sock);
     close(robots[id].feedback_sock);

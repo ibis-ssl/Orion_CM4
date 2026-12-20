@@ -55,7 +55,7 @@ feedbackは`127.0.0.1`にbindして受け、`robot_feedback_packet.h`の共有�
 
 ## robot_feedback.out
 
-`forward_robot_feedback.cpp`をビルドしたバイナリで、UARTの唯一の読み手である。デバイスは既定で`/dev/serial0`を開き、`ORION_CM4_SERIAL_PORT`で変更できる。同期を探してフレームを組み立て、共有ヘッダの検証を通過したものだけを外部multicastとloopbackへ渡す。
+`forward_robot_feedback.cpp`をビルドしたバイナリで、UARTの唯一の読み手である。デバイスは既定で`/dev/serial0`を開き、`ORION_CM4_SERIAL_PORT`で変更できる。同期を探してフレームを組み立て、共有ヘッダの検証を通過したものだけを、購読者へのunicastとloopbackへ渡す。購読はUDP `12360`で受け、購読パケットの送信元ip:portが返送先になる（TTL既定5 s、上限8、[購読仕様](../specs/common/feedback_subscription.md)）。購読者がいない間は外部へ送らない。
 
 `-n`には機体IDではなくCM4のIP末尾を渡す。たとえばID 4では`-n 104`とする。`lancher.py`が自動設定する。外部宛先は[ネットワーク仕様](../specs/common/system_overview.md#機体番号とネットワーク)、内部宛先は`127.0.0.1:(50000 + n)`である。
 
@@ -69,7 +69,7 @@ Vision観測位置に観測後の移動量を加算する。観測から500 ms�
 
 無線の共通帰還には推定結果とVision方位との差が格納される。手動相対角はloopbackに残り、外部には車輪間の速度差のRMSとともに診断として送信される。RMSは4輪が同じ方向に同じだけ滑った場合の誤差を検出できない。
 
-Atlasでは `FeedbackStream` で直後の[駆動状態、制御診断、操舵範囲](../specs/common/drive_status.md)が順に照合され、外部multicastに転送される。loopbackには共通帰還と操舵範囲が送られる。状態が欠落・破損しても共通帰還は転送される。
+Atlasでは `FeedbackStream` で直後の[駆動状態、制御診断、操舵範囲](../specs/common/drive_status.md)が順に照合され、駆動状態などは診断と同じ外部multicastに転送される。loopbackには共通帰還と操舵範囲が送られる。状態が欠落・破損しても共通帰還は転送される。
 
 ### Atlasの円弧走行と候補選択
 

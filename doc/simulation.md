@@ -18,14 +18,14 @@ crane・simulator-cliとの入力・出力形式、ポート、feedback条件、
 
 診断パケット（100 B）は`224.5.20.(100 + id):(--diag-port-base + id)`（既定`50300 + id`）へ20 Hzの定期送信と状態・設定変化時の送信を行う。simulator-cliへ渡す出力では`FLAGS`のbit 6・7と対応領域をクリアする。
 
-simulator-cli、cm4_sim、craneの順で起動し、各ツールの宛先をspecsの接続契約へ揃える。外部リポジトリの起動オプションはそのリポジトリの手順を参照する。craneのfeedback受信をmulticastへ設定し、CM4相当と同じunicastを取り合わないようにする。
+simulator-cli、cm4_sim、craneの順で起動し、各ツールの宛先をspecsの接続契約へ揃える。外部リポジトリの起動オプションはそのリポジトリの手順を参照する。craneは`0.0.0.0`のfeedback受信ポートからcm4_simの購読ポート（`--subscribe-port-base` + id、既定`12360 + id`）へ購読パケットを送る。同一ホストではCM4相当のunicast受信（`127.0.0.1:(50100 + id)`）とcraneの受信ポートが衝突するため、craneの受信ポート基準を`50900`へずらす（[specs](../specs/pc/simulation.md)）。
 
 ## 診断と劣化注入
 
 - `--rx-delay-ms`、`--rx-jitter-ms`、`--rx-loss-rate`、`--seed`は、craneからCM4相当への入力側に適用する。mode 3・4の両経路に同じ注入処理がかかる。
 - `--vision-echo feedback`は既定で有効。無効にする場合はsimulator-cliの位置照合条件を満たすか確認する。
-- `--multicast-if`の既定は`127.0.0.1`であり、feedbackの再配信をloopbackに閉じる。実ネットワークへ出す場合だけ送信元IPを指定する。
-- `--feedback-relay-port-base`と`--feedback-port-base`は独立している。再配信先を変える場合はcrane側の受信先も合わせる。
+- `--multicast-if`の既定は`127.0.0.1`であり、診断パケットのmulticastをloopbackに閉じる。実ネットワークへ出す場合だけ送信元IPを指定する。
+- feedbackの再配信先は購読パケットの送信元ip:portで決まる。`--subscribe-port-base`は購読を受けるポートで、`--feedback-port-base`（simulator-cliからの入力）とは独立している。
 - simulator-cliの`command dropped`が継続する場合は、feedbackの経路と座標を確認する。`POSITION_TARGET`の警告はmode変換を確認する手掛かりになる。
 
 ## Dockerビルド

@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
 from cm4.bridge.packet_codec import PAD_POLAR_BIT, build_packet, encode_two_byte
 from host.apps.main_motion_plot import ODOMETRY, TRACKER, MotionPlot
 from host.lib.atlas_motion import CORNERS, PROFILES, encode_motion
-from host.lib.feedback.receiver import multicast_endpoint
+from host.lib.feedback.receiver import subscribe_endpoint
 from host.lib.main_dualsense import DualSense, Intent, PadControl
 from host.lib.main_network import Link, neutral_command
 from host.lib.main_network_log import SessionLog, diagnostic_fields
@@ -213,8 +213,8 @@ class Console(QWidget):
         self.log.setMinimumHeight(64)
         self.log.setMaximumHeight(116)
         layout.addWidget(self.log, 5, 0, 1, 2)
-        group, feedback_port = multicast_endpoint(machine)
-        self.group.setTitle(f"フィードバック      {group}:{feedback_port}")
+        sub_host, sub_port = subscribe_endpoint(machine)
+        self.group.setTitle(f"フィードバック      購読 {sub_host}:{sub_port}")
         self.show_status({})
         self.tabs.currentChanged.connect(self.mode_changed)
         self.mode_changed()
@@ -593,8 +593,9 @@ class Console(QWidget):
             self.write(f"自動接続待ち  {exc}")
             return
         self.link.relay_password = self.relay_password
-        group, port = multicast_endpoint(self.machine)
-        route = f"Radxa中継 → UDP {self.link.rx.getsockname()[1]}" if self.link.use_relay else f"{group}:{port}"
+        sub_host, sub_port = subscribe_endpoint(self.machine)
+        route = (f"Radxa中継 → UDP {self.link.rx.getsockname()[1]}" if self.link.use_relay
+                 else f"購読 {sub_host}:{sub_port} → UDP {self.link.rx.getsockname()[1]}")
         self.group.setTitle(f"フィードバック      {route}")
         self.worker = threading.Thread(target=self.link.run, daemon=True)
         self.worker.start()

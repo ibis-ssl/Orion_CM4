@@ -51,7 +51,7 @@ uv run --extra main-gui main-network-gui --machine-no 0 --interface-ip 192.168.2
 受信状態欄には同期値から判別した機種を表示します。Orionの受信時は4WS専用の操作を許可せず、停止指令だけを送ります。通常は起動時から50 Hzで停止指令が送信されます。送信先とPC側IPは起動引数で指定でき、PC側IPの既定値 `auto` では機体への経路を使います。
 受信待ち、フォーカス喪失、DualSense切断、feedback途絶（500 ms）では停止を送ります。画面更新が150 ms途絶した場合と終了時は停止を送って連続送信を終了します。画面復帰後は停止状態から再開します。
 
-Windowsで帰還ポート（0番機ではUDP 50100または50400）を開けずに WinError 10013 が発生すると、RadxaへのSSH接続を使った一時中継に切り替わります。Windowsの予約範囲は変更しません。
+Windowsで駆動状態のmulticastポート（0番機ではUDP 50400）を開けずに WinError 10013 が発生すると、RadxaへのSSH接続を使った一時中継に切り替わります。Windowsの予約範囲は変更しません。
 
 - 先に機体のSSHホスト鍵を照合し、`~/.ssh/known_hosts` に登録してください。ユーザー名は `radxa` です。SSH鍵または環境変数 `ORION_FLEET_PASSWORD` で認証できない場合は、画面上部にパスワードを入力し「帰還中継に接続」を押します。入力値はファイルに保存されません。
 - 「Radxa中継 → UDP」に続く番号がPC側の空きポートです。帰還と診断が最大2 msずつまとめられ、UDPで届きます。指令は最初の帰還を受信してから通常と同じ宛先に直接送信されます。
@@ -59,7 +59,7 @@ Windowsで帰還ポート（0番機ではUDP 50100または50400）を開けず�
 
 直接受信で有効な帰還が3秒以上届かない場合は、状態欄に「マルチキャスト帰還待ち」と表示されます。状態欄にカーソルを合わせてPC側IPを確認してください。機体の停止を確認してGUIを閉じ、次の順に切り分けます。
 
-1. 0番機では `ping 192.168.20.100` で疎通を確認します。応答があり、帰還が届かない場合は、Radxaで `systemctl is-active orion-feedback` と `sudo timeout 5 tcpdump -ni orionwifi -c 5 'dst host 224.5.20.100 and udp dst port 50100'` を実行して送信を確認します。
+1. 0番機では `ping 192.168.20.100` で疎通を確認します。応答があり、帰還が届かない場合は、Radxaで `systemctl is-active orion-feedback` を実行し、購読パケット（UDP 12360宛て）がRadxaに届いているかを `sudo timeout 5 tcpdump -ni orionwifi -c 5 'udp dst port 12360'` で確認します。
 2. Radxaが送信中でPCの機体用NICに届かない場合は、Windowsで機体用Wi-Fiだけを切断し、同じSSIDへ再接続します。インターネット用の接続は維持します。
 3. PCで `uv run robot-feedback-receiver --machine-no 0 --max-packets 1 --receive-timeout 5` を実行します。これは指令を送らず、直接受信を確認するコマンドです。受信後にGUIを開きます。
 
@@ -160,7 +160,7 @@ uv run cam-viewer --machine-no 10
 
 ### `robot-feedback-receiver`
 
-CM4から送信されるMainの生フィードバックをUDP multicastで受信し、共通形式でデコードして標準出力へ出します。受信インターフェイスIPは対象CM4への経路から自動選択します。必要な場合は`--interface-ip`で明示できます。
+CM4へ購読パケット（UDP 12360）を1秒ごとに送り、unicastで届くMainの生フィードバックを共通形式でデコードして標準出力へ出します。終了時に購読を解除します。受信インターフェイスIPは対象CM4への経路から自動選択します。必要な場合は`--interface-ip`で明示できます。
 
 ```powershell
 uv run robot-feedback-receiver --machine-no 3

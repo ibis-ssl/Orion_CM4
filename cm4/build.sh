@@ -98,6 +98,9 @@ build_binaries() {
     g++ "${CXXFLAGS[@]}" "${BRIDGE_DIR}/test_atlas_strategy.cpp" -o "${BIN_DIR}/test_atlas_strategy.out" &
     pids+=($!)
 
+    g++ "${CXXFLAGS[@]}" -I"${BRIDGE_DIR}" "${BRIDGE_DIR}/test_feedback_subscribers.cpp" -o "${BIN_DIR}/test_feedback_subscribers.out" &
+    pids+=($!)
+
     # 経路追従の単体テスト（合成経路と積分器モデルの閉ループで仕様の合格条件を判定する）。
     g++ "${CXXFLAGS[@]}" -I"${CONTROL_DIR}" -I"${BRIDGE_DIR}" "${CONTROL_DIR}/test_path_follower.cpp" "${control_obj}" "${path_obj}" -o "${BIN_DIR}/test_path_follower.out" &
     pids+=($!)
@@ -128,6 +131,7 @@ run_tests() {
   log "パケットレイアウト検査を実行します"
   "${BIN_DIR}/robot_packet_layout_test.out"
   "${BIN_DIR}/test_feedback_stream.out"
+  "${BIN_DIR}/test_feedback_subscribers.out"
 
   log "Atlasの操舵範囲と巻き戻しを検証します"
   "${BIN_DIR}/test_atlas_strategy.out"

@@ -313,8 +313,10 @@ class NetworkGuiTest(unittest.TestCase):
         from host.apps.main_network_gui import Console, QApplication
         app = QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory() as folder, patch("host.apps.main_network_gui.DualSense"), \
-                patch("host.lib.main_network.open_multicast_socket") as multicast, patch("socket.socket") as udp:
+                patch("host.lib.main_network.open_multicast_socket") as multicast, patch("socket.socket") as udp, \
+                patch("host.lib.main_network.send_subscribe"):  # 購読の sendto を指令の送信数に混ぜない
             multicast.return_value.recvfrom.side_effect = BlockingIOError
+            udp.return_value.recvfrom.side_effect = BlockingIOError  # feedback は購読 unicast ソケット
             sent = threading.Event()
             udp.return_value.sendto.side_effect = lambda *args: sent.set()
             window = Console(interface="127.0.0.1", log_dir=folder)

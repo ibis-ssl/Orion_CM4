@@ -1,5 +1,5 @@
 # このファイルはOrionMainと4WS Mainの生フィードバック受信CLIを担当する。
-# multicast受信と共通パケットのデコード処理はhost.lib.feedbackに置く。
+# 購読unicast受信と共通パケットのデコード処理はhost.lib.feedbackに置く。
 import argparse
 import json
 import socket
@@ -8,8 +8,9 @@ from host.lib.feedback.receiver import (
     MACHINE_TYPES,
     decode_feedback_packet,
     iter_feedback_packets,
-    multicast_endpoint,
-    open_multicast_socket,
+    open_feedback_socket,
+    send_subscribe,
+    subscribe_endpoint,
     resolve_feedback_interface_ip,
     packet_to_dict,
     format_packet_summary,
@@ -17,11 +18,9 @@ from host.lib.feedback.receiver import (
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Receive and decode robot feedback multicast packets")
+    parser = argparse.ArgumentParser(description="Subscribe to and decode robot feedback (unicast)")
     parser.add_argument("--machine-no", type=int, default=3, help="target machine number N for 192.168.20.(100 + N)")
-    parser.add_argument("--multicast-group", default=None, help="override multicast group")
-    parser.add_argument("--port", type=int, default=None, help="override UDP port")
-    parser.add_argument("--interface-ip", default=None, help="local interface IP for multicast join (default: auto)")
+    parser.add_argument("--interface-ip", default=None, help="local interface IP to receive on (default: auto)")
     parser.add_argument("--max-packets", type=int, default=0, help="stop after receiving this many packets")
     parser.add_argument("--receive-timeout", type=float, default=0.0, help="socket receive timeout in seconds")
     parser.add_argument("--json", action="store_true", help="print decoded packets as JSON lines")
@@ -33,18 +32,15 @@ def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
 
-    default_group, default_port = multicast_endpoint(args.machine_no)
-    group = args.multicast_group or default_group
-    port = args.port or default_port
-
     interface_ip = resolve_feedback_interface_ip(args.machine_no, args.interface_ip)
-    sock = open_multicast_socket(group, port, interface_ip)
-    if args.receive_timeout > 0:
-        sock.settimeout(args.receive_timeout)
+    sock = open_feedback_socket(interface_ip)
 
-    print(f"listen multicast={group}:{port} interface={interface_ip}")
+    host, sub_port = subscribe_endpoint(args.machine_no)
+    print(f"subscribe {host}:{sub_port} listen={sock.getsockname()[0]}:{sock.getsockname()[1]}")
     try:
-        for index, payload in enumerate(iter_feedback_packets(sock), start=1):
+        for index, payload in enumerate(
+            iter_feedback_packets(sock, args.machine_no, args.receive_timeout), start=1
+        ):
             try:
                 packet = decode_feedback_packet(payload, args.machine_type)
             except ValueError as exc:
@@ -63,6 +59,7 @@ def main() -> None:
     except socket.timeout:
         print("receive timeout")
     finally:
+        send_subscribe(sock, args.machine_no, 0)  # 解除
         sock.close()
 
 

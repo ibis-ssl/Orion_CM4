@@ -129,16 +129,14 @@ class Cm4Sim:
     """cm4_sim.out を起動し、crane 側と simulator-cli 側の両方を演じるヘルパ。"""
 
     def __init__(self, robot_ids="0", extra_args=(), out_port=None, in_port_base=None,
-                 feedback_base=None, relay=False, relay_port_base=None, config_port=None):
+                 feedback_base=None, relay=False, config_port=None):
         slot = next(_port_slot) % 16
         in_port_base = PORT_BASE + slot * 16 if in_port_base is None else in_port_base
         out_port = PORT_BASE + slot * 16 + 11 if out_port is None else out_port
         config_port = PORT_BASE + slot * 16 + 12 if config_port is None else config_port
         feedback_base = FEEDBACK_BASE + slot * 16 if feedback_base is None else feedback_base
-        # 再配信先は入力ポートと独立 (crane の crane_robot_receiver は 50100+id 固定)。
-        # テストでは既定の 50100 を塞がないよう、入力と同じ値を明示指定する。
-        relay_port_base = feedback_base if relay_port_base is None else relay_port_base
-        self.feedback_relay_port_base = relay_port_base
+        # feedback 購読パケットを受けるポート (機体別に +id)。既定の 12360 を塞がないよう slot でずらす。
+        self.subscribe_port_base = 51500 + slot * 16
         self.diag_port_base = 51300 + slot * 16
         _live_sims.append(self)
         self.in_port_base = in_port_base
@@ -162,8 +160,8 @@ class Cm4Sim:
                 "--simulator-feedback-format", "legacy",
                 "--config-port", str(config_port),
                 "--diag-port-base", str(self.diag_port_base),
-                "--feedback-relay-port-base", str(relay_port_base),
-                *(() if relay else ("--no-feedback-relay",)),  # 既定ではテストで multicast を出さない
+                "--subscribe-port-base", str(self.subscribe_port_base),
+                *(() if relay else ("--no-feedback-relay",)),  # 既定ではテストで再配信しない
                 *extra_args]
         self.log_path = Path(tempfile.mkdtemp(prefix="cm4-sim-")) / "cm4_sim.log"
         self.log = open(self.log_path, "w+")
@@ -523,43 +521,78 @@ class Cm4SimSmokeTest(unittest.TestCase):
         finally:
             sim.close()
 
-    def test_feedback_is_relayed_to_multicast(self):
-        """feedback が multicast へ再配信されること。
+    @staticmethod
+    def _subscribe_packet(ttl_s):
+        body = bytes([1, ttl_s, 0])
+        crc = 0
+        for b in body:
+            crc ^= b
+            for _ in range(8):
+                crc = ((crc << 1) ^ 0x07) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
+        return bytes([0xAB, 0x5B, crc]) + body
 
-        実機の robot_feedback.out と同じ経路で、crane と host ツールがここを見る。
+    def _recv_relayed(self, sim, rx, start=1, tries=40):
+        for i in range(start, start + tries):
+            sim.send_feedback(0, i, 0.5, -0.25)
+            rx.settimeout(0.1)
+            try:
+                return rx.recv(256)
+            except socket.timeout:
+                continue
+        return None
 
-        --multicast-if を **あえて渡さない**。既定がループバック固定であること
-        （multicast を Wi-Fi へ漏らさないこと）をこのテストで担保する。
+    def test_feedback_is_relayed_to_subscriber_by_unicast(self):
+        """購読パケットを送った相手の ip:port へ feedback が unicast で届くこと。
+
+        実機の robot_feedback.out と同じ契約 (specs/common/feedback_subscription.md)。
+        購読パケットの送信元ソケットがそのまま返送先になる。購読前は届かない。
         """
         sim = Cm4Sim(robot_ids="0", relay=True)
-        # 再配信先はテストごとにずらした feedback_base から決まるので、
-        # 起動後の実ポートを見て join する（定数を直接使うとズレる）。
-        group = f"224.5.20.{100 + 0}"
-        port = sim.feedback_relay_port_base + 0
-
-        mc = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        mc.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        mc.bind((group, port))
-        mc.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
-                      socket.inet_aton(group) + socket.inet_aton("127.0.0.1"))
+        rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        rx.bind(("127.0.0.1", 0))
         try:
-            got = None
-            for i in range(1, 40):
-                sim.send_feedback(0, i, 0.5, -0.25)
-                mc.settimeout(0.1)
-                try:
-                    data = mc.recv(256)
-                except socket.timeout:
-                    continue
-                if len(data) == FEEDBACK_SIZE and data[0] == 0xAB and data[1] == 0xEA:
-                    got = data
-                    break
-            self.assertIsNotNone(got, "multicast 再配信を受信できない")
+            # 購読前は何も来ない
+            self.assertIsNone(self._recv_relayed(sim, rx, tries=5), "購読前に feedback が届いた")
+            rx.sendto(self._subscribe_packet(5), ("127.0.0.1", sim.subscribe_port_base + 0))
+            got = self._recv_relayed(sim, rx, start=10)
+            self.assertIsNotNone(got, "unicast 再配信を受信できない")
+            self.assertEqual(len(got), FEEDBACK_SIZE)
+            self.assertEqual((got[0], got[1]), (0xAB, 0xEA))
             self.assertAlmostEqual(struct.unpack_from("<f", got, 112)[0], 0.5, delta=1e-6)
             self.assertAlmostEqual(struct.unpack_from("<f", got, 116)[0], -0.25, delta=1e-6)
+            # 不正 CRC の購読は無視され、ttl 0 で解除できる
+            rx.sendto(self._subscribe_packet(0), ("127.0.0.1", sim.subscribe_port_base + 0))
+            time.sleep(0.2)
+            while True:  # 解除前に積まれた分を捨てる
+                rx.settimeout(0.05)
+                try:
+                    rx.recv(256)
+                except socket.timeout:
+                    break
+            self.assertIsNone(self._recv_relayed(sim, rx, start=100, tries=5), "解除後も feedback が届く")
         finally:
             sim.close()
-            mc.close()
+            rx.close()
+
+    def test_subscription_expires_after_ttl(self):
+        """更新が無ければ ttl 後に配信が止まること。"""
+        sim = Cm4Sim(robot_ids="0", relay=True)
+        rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        rx.bind(("127.0.0.1", 0))
+        try:
+            rx.sendto(self._subscribe_packet(1), ("127.0.0.1", sim.subscribe_port_base + 0))
+            self.assertIsNotNone(self._recv_relayed(sim, rx), "購読直後に届かない")
+            time.sleep(1.3)
+            while True:
+                rx.settimeout(0.05)
+                try:
+                    rx.recv(256)
+                except socket.timeout:
+                    break
+            self.assertIsNone(self._recv_relayed(sim, rx, start=200, tries=5), "期限切れ後も feedback が届く")
+        finally:
+            sim.close()
+            rx.close()
 
     def test_unset_terminal_velocity_does_not_send_the_robot_off_field(self):
         """mode 4 の終端速度が未設定でも、目標と無関係な方向へ走り出さないこと。

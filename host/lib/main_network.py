@@ -28,8 +28,11 @@ from host.lib.feedback.packet import (
     decode_robot_feedback_packet,
 )
 from host.lib.feedback.receiver import (
+    SUBSCRIBE_RENEW_S,
     multicast_endpoint,
+    open_feedback_socket,
     open_multicast_socket,
+    send_subscribe,
     resolve_feedback_interface_ip,
 )
 from host.lib.main_motion import MotionHistory
@@ -76,7 +79,7 @@ DRIVE_STATES = {
 
 
 def _open_sockets(machine, ip):
-    group, port = multicast_endpoint(machine)
+    group, _port = multicast_endpoint(machine)
     with ExitStack() as stack:
         def dynamic():
             sock = stack.enter_context(closing(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)))
@@ -84,7 +87,8 @@ def _open_sockets(machine, ip):
             return sock
 
         try:
-            rx = stack.enter_context(closing(open_multicast_socket(group, port, ip)))
+            # feedback は購読 unicast。drive (50400) だけ multicast のまま。
+            rx = stack.enter_context(closing(open_feedback_socket(ip)))
             drive = stack.enter_context(closing(open_multicast_socket(group, 50400 + machine, ip)))
             use_relay = False
         except PermissionError as exc:
@@ -347,6 +351,7 @@ class Link:
 
     def _loop(self):
         next_status = 0
+        next_subscribe = 0.0
         while not self.closed.is_set():
             if self.use_relay:
                 self._drain(self.rx, self.receive_batch, 4096)
@@ -354,6 +359,9 @@ class Link:
                 self._drain(self.rx, self.receive, 4096)
                 self._drain(self.drive_rx, self.receive_drive, 64)
             now = time.monotonic()
+            if not self.use_relay and now >= next_subscribe:
+                send_subscribe(self.rx, self.machine)
+                next_subscribe = now + SUBSCRIBE_RENEW_S
             while True:
                 try:
                     stamp, message = self.requests.get_nowait()

@@ -82,7 +82,7 @@ journalctl -u orion-feedback.service -u orion-command.service -n 30
 | バイナリ | 用途 |
 |---|---|
 | `ai_cmd_v2.out` | AI 制御 UDP を受けて UART で STM32 へ送るブリッジ |
-| `robot_feedback.out` | STM32 からの 128B feedback を multicast へ再配信 |
+| `robot_feedback.out` | STM32 からの 128B feedback を、購読した相手へ unicast で再配信 |
 | `robot_packet_layout_test.out` | `robot_packet.h` が crane 側正本からドリフトしていないか検査 |
 | `test_position_controller.out` | 位置制御則の単体テスト |
 | `cm4_sim.out` | シミュレータ用の CM4 相当プロセス（**ホスト PC 専用**。実機では使わない） |
@@ -118,8 +118,9 @@ journalctl -u orion-feedback.service -u orion-command.service -n 30
 ### robot_feedback.out
 
 - `-n` でIP指定(例:101)
-- 構成で指定したUARTの**唯一の読み手**です。UART から読んだ 128B を multicast へ再配信すると
-  同時に、`127.0.0.1:(50100 + ロボットID)` へ loopback unicast でも投げます。
+- 構成で指定したUARTの**唯一の読み手**です。UART から読んだ 128B を、UDP `12360` へ購読パケットを送った相手
+  （送信元 ip:port）へ unicast で再配信します（[購読仕様](specs/common/feedback_subscription.md)）。
+  同時に、`127.0.0.1:(50100 + ロボットID)` へ loopback unicast でも常時投げます。
   `ai_cmd_v2.out` はこれを受けて位置制御ループを閉じます。
 
 ```bash
