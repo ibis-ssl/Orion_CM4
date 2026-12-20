@@ -166,6 +166,12 @@ int main(int argc, char * argv[])
       printf("measure unicast : %s:%d enabled=%d\n", target, 51000 + machine_number, uni_enabled);
     }
   }
+  // FEEDBACK_MC=off で、feedback 128B の multicast 送信だけを止める（unicast 単独運用の比較用）。
+  // 診断・駆動状態など別ポートの multicast は止めない。
+  const char * mc_env = std::getenv("FEEDBACK_MC");
+  const bool mc_enabled = !(mc_env && strcmp(mc_env, "off") == 0);
+  printf("feedback multicast enabled=%d\n", mc_enabled);
+
   // 送信直前の CLOCK_MONOTONIC と 128B を FEEDBACK_TS_LOG のファイルへ記す。
   // PC 側の受信時刻と同一ペイロードで突き合わせ、停滞が CM4 内（UART/G474）か無線区間かを切り分ける。
   FILE * ts_log = nullptr;
@@ -198,12 +204,12 @@ int main(int argc, char * argv[])
           uint8_t local[128], wire[128], diag[12];
           odometry.update(frame,local,wire,diag);
           sendto(sock, local, sizeof local, 0, (struct sockaddr *)&loopback_addr, sizeof(loopback_addr));
-          sendto(sock, wire, sizeof wire, 0, (struct sockaddr *)&addr, sizeof(addr));
+          if (mc_enabled) sendto(sock, wire, sizeof wire, 0, (struct sockaddr *)&addr, sizeof(addr));
           send_uni(wire, sizeof wire);
           sendto(sock, diag, sizeof diag, 0, (struct sockaddr *)&status_addr, sizeof(status_addr));
           return;
         }
-        sendto(sock, frame, PACKET_SIZE, 0, (struct sockaddr *)&addr, sizeof(addr));
+        if (mc_enabled) sendto(sock, frame, PACKET_SIZE, 0, (struct sockaddr *)&addr, sizeof(addr));
         send_uni(frame, PACKET_SIZE);
         sendto(sock, frame, PACKET_SIZE, 0, (struct sockaddr *)&loopback_addr, sizeof(loopback_addr));
       }, [&](const uint8_t * frame) {
