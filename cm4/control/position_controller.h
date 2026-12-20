@@ -76,9 +76,17 @@ struct PositionControllerConfig
   // 出力する速度指令の変化を機体座標の楕円（成分の符号で半径が変わる）に収める。ロボットが実際に出せる
   // 加速度（8番機では前後方向より左右方向が小さい）を超える指令で、加速度が飽和して指令方向と実際の
   // 加速方向がずれるのを避けるため。機体の向きが無いときは何もしない。setBodyAccelLimit() で設定する。
+  // 機体座標の方向別の遅延補償 [s]（前後方向、左右方向）。機体の左右方向は応答が前後方向より遅い
+  // （8番機の実測で約 80〜90 ms）。有効で機体の向きがあるとき、予測位置の遅れの積分窓を機体座標で分ける。
+  // 経路座標の分離（latency_comp_cross_s）より優先する。setBodyLatencyComp() で設定する。
+  bool latency_comp_body_enabled = false;
+  float latency_comp_body_s[2] = {0.f, 0.f};
   bool accel_limit_enabled = false;
   float accel_limit[4] = {1e9f, 1e9f, 1e9f, 1e9f};
 };
+
+// 機体座標の方向別の遅延補償 [ms]（前後、左右）を設定する。各値が 0〜400 ms でなければ（NaN を含む）拒否して false。
+bool setBodyLatencyComp(PositionControllerConfig * config, float front_ms, float lateral_ms);
 
 // 機体座標の方向別の加速度上限を設定する。各値が 0.5〜20 m/s^2 でなければ（NaN を含む）拒否して false。
 bool setBodyAccelLimit(PositionControllerConfig * config, float x_plus, float x_minus, float y_plus, float y_minus);
@@ -209,6 +217,11 @@ void predictPosition(
 void predictPositionInPathFrame(
   const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2],
   uint64_t now_ms, const float direction[2], float predicted[2]);
+
+// 機体座標（向き heading）の前後方向は latency_comp_body_s[0]、左右方向は [1] で遅れを分けた予測位置。
+void predictPositionInBodyFrame(
+  const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2], uint64_t now_ms,
+  float heading, float predicted[2]);
 
 // 位置指令から速度指令を計算する。
 PositionControllerOutput computePositionControl(

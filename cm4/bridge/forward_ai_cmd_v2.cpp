@@ -395,6 +395,7 @@ void printUsage()
     "  --latency-comp-ms <ms>      速度指令から位置に反映されるまでの遅れの補償 (既定 0 = 無効)\n"
     "  --latency-comp-cross-ms <ms> 経路追従中の直交方向の遅れの補償 (既定は --latency-comp-ms と同じ)\n"
     "  --kp-cross <gain>           経路追従中の直交方向の P ゲイン (既定は --kp と同じ)\n"
+    "  --latency-comp-body-ms <前後,左右> 機体座標の方向別の遅延補償 [ms]（既定は無効。--latency-comp-cross-ms より優先）\n"
     "  --body-accel-limit <xp,xm,yp,ym> 機体座標の方向別の加速度上限 [m/s^2]（前,後,左,右。既定は無効）\n"
     "  --body-map <m00,m01,m10,m11> 機体座標の速度の写像 (実際 = M・指令)。逆行列で指令を補正 (既定は無効)\n"
     "  --command-timeout-ms / --feedback-timeout-ms  安全停止までの無通信時間\n"
@@ -472,6 +473,17 @@ int main(int argc, char * argv[])
   // 経路追従中の直交方向の遅れ [ms] と P ゲイン。未指定（負・0 以下）は経路方向と同じ。
   control_config.latency_comp_cross_s = getFloatOption(argc, argv, "--latency-comp-cross-ms", -1000.f) * 0.001f;
   control_config.position_gain_cross = getFloatOption(argc, argv, "--kp-cross", 0.f);
+  {
+    // 機体座標の方向別の遅延補償 [ms]。例: --latency-comp-body-ms 100,180（前後,左右）
+    const char * body_lat = getStringOption(argc, argv, "--latency-comp-body-ms", "");
+    if (body_lat[0] != '\0') {
+      float l[2];
+      if (sscanf(body_lat, "%f,%f", &l[0], &l[1]) != 2 || !orion::setBodyLatencyComp(&control_config, l[0], l[1])) {
+        fprintf(stderr, "--latency-comp-body-ms は '前後,左右'（各 0〜400 ms）で指定してください: %s\n", body_lat);
+        return 1;
+      }
+    }
+  }
   {
     // 機体座標の方向別の加速度上限 [m/s^2]。例: --body-accel-limit 4.1,5.0,2.6,2.6（前,後,左,右）
     const char * accel_limit = getStringOption(argc, argv, "--body-accel-limit", "");

@@ -82,6 +82,7 @@ float effectiveLatencyCompCross(const PositionControllerConfig & config)
 // 履歴のどちらかの方向で補償するか。
 bool latencyCompEnabled(const PositionControllerConfig & config)
 {
+  if (config.latency_comp_body_enabled && (clampLatency(config.latency_comp_body_s[0]) > 0.f || clampLatency(config.latency_comp_body_s[1]) > 0.f)) return true;
   return effectiveLatencyComp(config) > 0.f || effectiveLatencyCompCross(config) > 0.f;
 }
 
@@ -166,16 +167,13 @@ void predictPosition(
   predicted[1] += static_cast<float>(d[1]);
 }
 
-void predictPositionInPathFrame(
-  const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2], uint64_t now_ms,
+namespace
+{
+// 方向 direction（単位ベクトル）の成分は tau_along、直交する成分は tau_cross の窓で積分した予測位置。
+void predictPositionSplit(
+  const PositionControllerState & state, float tau_along, float tau_cross, const float current_pos[2], uint64_t now_ms,
   const float direction[2], float predicted[2])
 {
-  const float tau_along = effectiveLatencyComp(config);
-  const float tau_cross = effectiveLatencyCompCross(config);
-  if (tau_along == tau_cross || !isUnitDirection(direction)) {
-    predictPosition(state, config, current_pos, now_ms, predicted);
-    return;
-  }
   // 経路方向の移動量は tau_along、直交方向の移動量は tau_cross の窓で積分する。
   double d_along_window[2];
   double d_cross_window[2];
@@ -187,6 +185,29 @@ void predictPositionInPathFrame(
   const double cross_dot = d_cross_window[0] * ex + d_cross_window[1] * ey;
   predicted[0] = current_pos[0] + static_cast<float>(along * ex + (d_cross_window[0] - cross_dot * ex));
   predicted[1] = current_pos[1] + static_cast<float>(along * ey + (d_cross_window[1] - cross_dot * ey));
+}
+}  // namespace
+
+void predictPositionInPathFrame(
+  const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2], uint64_t now_ms,
+  const float direction[2], float predicted[2])
+{
+  const float tau_along = effectiveLatencyComp(config);
+  const float tau_cross = effectiveLatencyCompCross(config);
+  if (tau_along == tau_cross || !isUnitDirection(direction)) {
+    predictPosition(state, config, current_pos, now_ms, predicted);
+    return;
+  }
+  predictPositionSplit(state, tau_along, tau_cross, current_pos, now_ms, direction, predicted);
+}
+
+void predictPositionInBodyFrame(
+  const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2], uint64_t now_ms,
+  float heading, float predicted[2])
+{
+  const float dir[2] = {std::cos(heading), std::sin(heading)};
+  predictPositionSplit(
+    state, clampLatency(config.latency_comp_body_s[0]), clampLatency(config.latency_comp_body_s[1]), current_pos, now_ms, dir, predicted);
 }
 
 bool isCommandStale(bool has_command, uint64_t command_time_ms, uint64_t now_ms, const PositionControllerConfig & config)
@@ -228,7 +249,9 @@ PositionControllerOutput computePositionControl(
   // 遅延補償: P 項と制動エンベロープは予測位置からの誤差で計算する。到達判定と積分は実位置のまま。
   // （予測位置で到達判定すると、走行中に予測が目標へ入った時点で速度 0 になり手前で止まる。）
   float predicted_pos[2];
-  if (input.has_path_direction) {
+  if (config.latency_comp_body_enabled && input.has_heading && std::isfinite(input.heading)) {
+    predictPositionInBodyFrame(*state, config, input.current_pos, input.now_ms, input.heading, predicted_pos);
+  } else if (input.has_path_direction) {
     predictPositionInPathFrame(*state, config, input.current_pos, input.now_ms, input.path_direction, predicted_pos);
   } else {
     predictPosition(*state, config, input.current_pos, input.now_ms, predicted_pos);
@@ -393,6 +416,15 @@ bool setBodyVelocityMap(PositionControllerConfig * config, float m00, float m01,
   config->body_map_inv[2] = -m10 / det;
   config->body_map_inv[3] = m00 / det;
   config->body_map_enabled = true;
+  return true;
+}
+
+bool setBodyLatencyComp(PositionControllerConfig * config, float front_ms, float lateral_ms)
+{
+  if (!(front_ms >= 0.f && front_ms <= kMaxLatencyCompS * 1000.f && lateral_ms >= 0.f && lateral_ms <= kMaxLatencyCompS * 1000.f)) return false;
+  config->latency_comp_body_s[0] = front_ms * 0.001f;
+  config->latency_comp_body_s[1] = lateral_ms * 0.001f;
+  config->latency_comp_body_enabled = true;
   return true;
 }
 
