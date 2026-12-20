@@ -68,6 +68,9 @@ def start_control():
     body_map = os.environ.get("ORION_CM4_BODY_MAP")
     if body_map:
         command.extend(["--body-map", body_map])
+    # 経路追従で、通過してよい頂点の速度の上限を tolerance の円に入る時点で満たすよう制動する。ORION_CM4_PATH_CORNER_BRAKE=1 のときだけ。
+    if os.environ.get("ORION_CM4_PATH_CORNER_BRAKE") == "1":
+        command.append("--path-corner-brake")
     kp_cross = os.environ.get("ORION_CM4_KP_CROSS")
     if kp_cross:
         command.extend(["--kp-cross", kp_cross])

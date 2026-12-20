@@ -210,6 +210,17 @@ void predictPositionInBodyFrame(
     state, clampLatency(config.latency_comp_body_s[0]), clampLatency(config.latency_comp_body_s[1]), current_pos, now_ms, dir, predicted);
 }
 
+void predictPositionForPath(
+  const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2], uint64_t now_ms,
+  bool has_heading, float heading, float predicted[2])
+{
+  if (config.latency_comp_body_enabled && has_heading && std::isfinite(heading)) {
+    predictPositionInBodyFrame(state, config, current_pos, now_ms, heading, predicted);
+  } else {
+    predictPosition(state, config, current_pos, now_ms, predicted);
+  }
+}
+
 bool isCommandStale(bool has_command, uint64_t command_time_ms, uint64_t now_ms, const PositionControllerConfig & config)
 {
   return !has_command || elapsedMs(now_ms, command_time_ms) > config.command_timeout_ms;

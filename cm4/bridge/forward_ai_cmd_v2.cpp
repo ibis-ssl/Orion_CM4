@@ -391,6 +391,7 @@ void printUsage()
     "  --timing-seconds <seconds>  timing trace 記録時間 (既定 30 秒)\n"
     "  --passthrough               mode 4 でも位置制御せず素通しする (A/B 比較用)\n"
     "  --path-follow               mode 4 の経路 (PATH_*) を使って目標点と通過速度を決める (既定は無効)\n"
+    "  --path-corner-brake         経路追従で、通過してよい頂点の速度の上限を tolerance の円に入る時点で満たす (既定は無効)\n"
     "  --kp / --decel / --tolerance                位置制御のゲイン・許容誤差\n"
     "  --latency-comp-ms <ms>      速度指令から位置に反映されるまでの遅れの補償 (既定 0 = 無効)\n"
     "  --latency-comp-cross-ms <ms> 経路追従中の直交方向の遅れの補償 (既定は --latency-comp-ms と同じ)\n"
@@ -473,6 +474,7 @@ int main(int argc, char * argv[])
   // 経路追従中の直交方向の遅れ [ms] と P ゲイン。未指定（負・0 以下）は経路方向と同じ。
   control_config.latency_comp_cross_s = getFloatOption(argc, argv, "--latency-comp-cross-ms", -1000.f) * 0.001f;
   control_config.position_gain_cross = getFloatOption(argc, argv, "--kp-cross", 0.f);
+  control_config.path_corner_brake_at_tolerance = hasFlag(argc, argv, "--path-corner-brake");
   {
     // 機体座標の方向別の遅延補償 [ms]。例: --latency-comp-body-ms 100,180（前後,左右）
     const char * body_lat = getStringOption(argc, argv, "--latency-comp-body-ms", "");
@@ -887,7 +889,8 @@ int main(int argc, char * argv[])
         decodePathCommand(reinterpret_cast<const uint8_t *>(latest_cmd), &path_cmd);
         orion::PathFollowInput path_in;
         // 経路上の射影と制動も、位置制御と同じ遅延補償済みの予測位置で行う。
-        orion::predictPosition(control_state, control_config, feedback_pos, (uint64_t)now_ms, path_in.current_pos);
+        orion::predictPositionForPath(
+          control_state, control_config, feedback_pos, (uint64_t)now_ms, in.has_heading, in.heading, path_in.current_pos);
         path_in.linear_velocity_limit = cmd.linear_velocity_limit;
         path_in.feedback_time_ms = (uint64_t)feedback_time_ms;
         path_in.now_ms = (uint64_t)now_ms;

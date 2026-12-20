@@ -82,6 +82,11 @@ struct PositionControllerConfig
   bool latency_comp_body_enabled = false;
   float latency_comp_body_s[2] = {0.f, 0.f};
   bool accel_limit_enabled = false;
+  // 経路追従で、通過してよい頂点の速度の上限 v_i を、頂点の tolerance の円に入る時点で満たすように制動する
+  // （制動曲線の距離から tolerance を引く）。区間の切り替えは tolerance の円に入った時点で起きるので、
+  // 頂点そのものに v_i を課すと、曲がり始めの速度が sqrt(v_i^2 + 2·a_p·tolerance) まで上がり、
+  // 遅れの間に角の外へ膨らむ。既定は無効（従来どおり）。
+  bool path_corner_brake_at_tolerance = false;
   float accel_limit[4] = {1e9f, 1e9f, 1e9f, 1e9f};
 };
 
@@ -222,6 +227,13 @@ void predictPositionInPathFrame(
 void predictPositionInBodyFrame(
   const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2], uint64_t now_ms,
   float heading, float predicted[2]);
+
+// 経路追従の入力に使う予測位置。機体座標の遅延補償が有効で向きがあるときは predictPositionInBodyFrame、
+// それ以外は predictPosition。位置制御器の P 項と同じ遅れの扱いにそろえるため、経路の射影と制動もこれで計算する
+// （一律の latency_comp_s だけで射影すると、左右方向の遅れの補償が位置制御器より短くなる）。
+void predictPositionForPath(
+  const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2], uint64_t now_ms,
+  bool has_heading, float heading, float predicted[2]);
 
 // 位置指令から速度指令を計算する。
 PositionControllerOutput computePositionControl(

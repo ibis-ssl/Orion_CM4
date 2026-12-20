@@ -210,22 +210,25 @@ struct Robot
 {
   Pt pos{0.f, 0.f};
   Pt vel{0.f, 0.f};
-  // 指令の無駄時間 [ms] と加速度制限 [m/s^2]。実機の応答遅れの代わりの保守的な値。
-  static constexpr int kDelayMs = 20;
+  // 指令の無駄時間 [ms] と加速度制限 [m/s^2]。既定は実機の応答遅れの代わりの保守的な値。
+  int delay_ms = 20;
   float accel_limit = 4.0f;
+  float decel_limit = 4.0f;  // 速度の大きさを下げる向きの変化の上限
   std::vector<Pt> cmd_queue;
 
   void step(Pt cmd_vel, float dt)
   {
     cmd_queue.push_back(cmd_vel);
     Pt applied{0.f, 0.f};
-    if (static_cast<int>(cmd_queue.size()) > kDelayMs) {
-      applied = cmd_queue[cmd_queue.size() - 1 - kDelayMs];
+    if (static_cast<int>(cmd_queue.size()) > delay_ms) {
+      applied = cmd_queue[cmd_queue.size() - 1 - delay_ms];
     }
     float dvx = applied.x - vel.x;
     float dvy = applied.y - vel.y;
     const float dv = hypotf(dvx, dvy);
-    const float max_dv = accel_limit * dt;
+    // 速度を下げる向き（現在の速度と逆向き）の変化は減速の上限を使う。
+    const bool decelerating = dvx * vel.x + dvy * vel.y < 0.f;
+    const float max_dv = (decelerating ? decel_limit : accel_limit) * dt;
     if (dv > max_dv && dv > 1e-9f) {
       dvx *= max_dv / dv;
       dvy *= max_dv / dv;
@@ -258,12 +261,23 @@ struct Sent
   std::vector<int> ids;
 };
 
+// 機体モデルの応答（無駄時間 [ms] と加速度制限 [m/s^2]）。
+struct Plant
+{
+  int delay_ms = 20;
+  float accel_limit = 4.0f;
+  float decel_limit = 4.0f;
+};
+
 static RunResult runClosedLoop(
   Pt start, const std::function<Sent(Pt)> & provider, Pt final_goal, float final_tol, float limit_v, float max_time_s,
-  PositionControllerConfig config = defaultConfig())
+  PositionControllerConfig config = defaultConfig(), Plant plant = Plant())
 {
   Robot robot;
   robot.pos = start;
+  robot.delay_ms = plant.delay_ms;
+  robot.accel_limit = plant.accel_limit;
+  robot.decel_limit = plant.decel_limit;
   PositionControllerState cs;
   PathFollowState ps;
   RunResult res;
@@ -285,8 +299,9 @@ static RunResult runClosedLoop(
       feedback_pos = robot.pos;
     }
     PathFollowInput pin;
-    pin.current_pos[0] = feedback_pos.x;
-    pin.current_pos[1] = feedback_pos.y;
+    // 実機（forward_ai_cmd_v2）と同じく、経路の射影は遅延補償の予測位置で行う（遅延補償が無効なら実位置）。
+    const float fb[2] = {feedback_pos.x, feedback_pos.y};
+    orion::predictPositionForPath(cs, config, fb, now, false, 0.f, pin.current_pos);
     pin.linear_velocity_limit = limit_v;
     pin.feedback_time_ms = feedback_time;
     pin.now_ms = now;
@@ -473,6 +488,124 @@ static void testHoldClearedAfterGap()
   check(!st2.has_hold || st2.hold_generation == 4, "保持: 世代番号が変わると保持を更新する");
 }
 
+
+// ---------------------------------------------------------------------------
+// 頂点の制動を tolerance の円で満たす（path_corner_brake_at_tolerance）
+// ---------------------------------------------------------------------------
+
+static float distToPolyline(Pt p, const std::vector<Pt> & poly)
+{
+  float best = 1e9f;
+  for (size_t i = 0; i + 1 < poly.size(); ++i) {
+    const Pt a = poly[i];
+    const Pt b = poly[i + 1];
+    const float abx = b.x - a.x;
+    const float aby = b.y - a.y;
+    const float l2 = abx * abx + aby * aby;
+    float t = l2 > 1e-9f ? ((p.x - a.x) * abx + (p.y - a.y) * aby) / l2 : 0.f;
+    t = std::min(1.f, std::max(0.f, t));
+    best = std::min(best, hypotf(p.x - (a.x + abx * t), p.y - (a.y + aby * t)));
+  }
+  return best;
+}
+
+struct InertiaMetrics
+{
+  bool reached = false;
+  float max_dev = 0.f;  // 折れ線からの最大距離 [m]（終点の行き過ぎを含む）
+  float time_s = 0.f;
+};
+
+// 8番機に近い応答（無駄時間 120 ms・加速 4・減速 5 m/s^2）と、実機の運用値（kp 12、遅延補償 100 ms、
+// 制動 6.5、経路の減速 4.0、横加速度 1.3、先読み 0.3 m、角の許容誤差 0.1 m）。
+static InertiaMetrics runInertia(const std::vector<Pt> & poly, bool brake_at_tolerance, float limit_v)
+{
+  PositionControllerConfig cfg;
+  cfg.position_gain = 12.f;
+  cfg.deceleration = 6.5f;
+  cfg.latency_comp_s = 0.1f;
+  cfg.path_deceleration = 4.0f;
+  cfg.lateral_acceleration = 1.3f;
+  cfg.lookahead_distance = 0.3f;
+  cfg.path_corner_brake_at_tolerance = brake_at_tolerance;
+  Plant plant;
+  plant.delay_ms = 120;
+  plant.accel_limit = 4.0f;
+  plant.decel_limit = 5.0f;
+  std::vector<float> tol(poly.size(), 0.1f);
+  tol.front() = 0.f;
+  tol.back() = 0.f;
+  const auto r = runClosedLoop(poly.front(), makeCrane(poly, tol, 0.f), poly.back(), 0.03f, limit_v, 15.f, cfg, plant);
+  InertiaMetrics m;
+  m.reached = r.reached;
+  m.time_s = r.finish_time_s;
+  for (const Pt & q : r.trace) m.max_dev = std::max(m.max_dev, distToPolyline(q, poly));
+  return m;
+}
+
+static void testCornerBrakeAtToleranceSpeed()
+{
+  // 90° の角（δ = 0.1）の v_i = sqrt(1.3 · 0.1·cos45/(1-cos45)) ≈ 0.56 m/s。
+  const auto path = encodeDecode({{{0.f, 0.f}, 0.f}, {{1.f, 0.f}, 0.1f}, {{1.f, 1.f}, 0.f}}, 0.f, 0);
+  PositionControllerConfig cfg = defaultConfig();
+  cfg.lateral_acceleration = 1.3f;
+  cfg.path_deceleration = 4.0f;
+  const float c = cosf(0.25f * 3.14159265f);
+  const float v_i = sqrtf(1.3f * 0.1f * c / (1.f - c));
+  PathFollowState st_off;
+  PathFollowInput in;
+  in.current_pos[0] = 0.89f;  // 頂点の tolerance の円の 1 cm 外（円の中では次の区間へ進む）
+  in.linear_velocity_limit = 3.f;
+  const auto off = orion::computePathFollow(path, in, cfg, &st_off);
+  checkClose(off.linear_velocity_limit, sqrtf(v_i * v_i + 2.f * 4.0f * 0.11f), 0.01f, "角の制動（無効）: 頂点の 11 cm 手前で sqrt(v_i^2 + 2·a_p·0.11)");
+  cfg.path_corner_brake_at_tolerance = true;
+  PathFollowState st_on;
+  const auto on = orion::computePathFollow(path, in, cfg, &st_on);
+  checkClose(on.linear_velocity_limit, sqrtf(v_i * v_i + 2.f * 4.0f * 0.01f), 0.01f, "角の制動（有効）: tolerance の円の 1 cm 外で sqrt(v_i^2 + 2·a_p·0.01)（円で v_i）");
+  // 停止点・終点には差し引きを入れない。
+  const auto stop = encodeDecode({{{0.f, 0.f}, 0.f}, {{1.f, 0.f}, 0.f}, {{1.f, 1.f}, 0.f}}, 0.f, 0);
+  PathFollowState st_stop;
+  PathFollowInput in2 = in;
+  in2.current_pos[0] = 0.5f;
+  const auto rs = orion::computePathFollow(stop, in2, cfg, &st_stop);
+  checkClose(rs.linear_velocity_limit, sqrtf(2.f * 4.0f * 0.5f), 0.01f, "角の制動（有効）: 停止点の制動曲線は変えない");
+}
+
+static void testCornerBrakeAtToleranceClosedLoop()
+{
+  struct Case
+  {
+    const char * name;
+    std::vector<Pt> poly;
+    float limit_v;
+  };
+  const float c90 = 0.f;
+  const float s90 = 1.f;
+  const float c120 = -0.5f;
+  const float s120 = 0.8660254f;
+  const std::vector<Case> cases = {
+    {"角 90°", {{0.f, 0.f}, {1.2f, 0.f}, {1.2f + 0.8f * c90, 0.8f * s90}}, 2.5f},
+    {"角 120°", {{0.f, 0.f}, {1.2f, 0.f}, {1.2f + 0.8f * c120, 0.8f * s120}}, 2.5f},
+    // bench_figure8 の頂点（最後に頂点 1 へ戻して終点を始点と分ける）
+    {"8の字",
+     {{0.25f, 0.f}, {0.495f, 0.385f}, {0.656f, 0.f}, {0.495f, -0.385f}, {0.25f, 0.f}, {0.005f, 0.385f}, {-0.156f, 0.f},
+      {0.005f, -0.385f}, {0.25f, 0.f}, {0.495f, 0.385f}},
+     1.5f},
+  };
+  char name[160];
+  for (const auto & cs : cases) {
+    const auto off = runInertia(cs.poly, false, cs.limit_v);
+    const auto on = runInertia(cs.poly, true, cs.limit_v);
+    printf("       %s: 逸脱 %.3f → %.3f m、所要 %.2f → %.2f s\n", cs.name, off.max_dev, on.max_dev, off.time_s, on.time_s);
+    snprintf(name, sizeof(name), "%s（遅れ 120 ms）: 角の制動ありで終点に到達する", cs.name);
+    check(on.reached, name);
+    snprintf(name, sizeof(name), "%s（遅れ 120 ms）: 角の制動で経路からの逸脱が 6 割以下になる", cs.name);
+    checkLe(on.max_dev, 0.6f * off.max_dev, name);
+    snprintf(name, sizeof(name), "%s（遅れ 120 ms）: 所要時間が 5 %% より長くならない", cs.name);
+    checkLe(on.time_s, 1.05f * off.time_s, name);
+  }
+}
+
 int main()
 {
   printf("-- デコード・検査 --\n");
@@ -494,6 +627,10 @@ int main()
   testUTurnNoEarlyReversal();
   testPolygonProgressMonotonic();
   testSelfCrossingNoSkip();
+
+  printf("\n-- 角の制動を tolerance の円で満たす（応答の遅れが大きい機体） --\n");
+  testCornerBrakeAtToleranceSpeed();
+  testCornerBrakeAtToleranceClosedLoop();
 
   printf("\n%s (%d failure%s)\n", g_failures == 0 ? "PASS" : "FAIL", g_failures, g_failures == 1 ? "" : "s");
   return g_failures == 0 ? 0 : 1;

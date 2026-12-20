@@ -338,11 +338,17 @@ PathFollowResult computePathFollow(
   dist_to_vertex[s + 1] = seg_remaining;
   for (int j = s + 2; j < n; ++j) dist_to_vertex[j] = dist_to_vertex[j - 1] + seg_len[j - 1];
 
+  // 通過してよい頂点の上限を、その頂点の tolerance の円に入る時点で満たすときの距離の差し引き。
+  auto brakeMargin = [&](int j) {
+    if (!config.path_corner_brake_at_tolerance || j >= n - 1 || vertex_limit[j] <= 0.f) return 0.f;
+    return path.vertex[j].tolerance;
+  };
   float speed_limit = lin_limit;
   bool corner_limited = false;
   for (int j = s + 1; j < n; ++j) {
     if (vertex_limit[j] == kInf) continue;
-    const float cap = std::sqrt(vertex_limit[j] * vertex_limit[j] + 2.f * a_p * dist_to_vertex[j]);
+    const float dj = std::max(0.f, dist_to_vertex[j] - brakeMargin(j));
+    const float cap = std::sqrt(vertex_limit[j] * vertex_limit[j] + 2.f * a_p * dj);
     if (cap < speed_limit) {
       speed_limit = cap;
       if (j < n - 1) corner_limited = true;
@@ -359,7 +365,7 @@ PathFollowResult computePathFollow(
   float pass_speed = lin_limit;
   for (int j = s + 1; j < n; ++j) {
     if (vertex_limit[j] == kInf) continue;
-    const float d = std::max(0.f, dist_to_vertex[j] - adv);
+    const float d = std::max(0.f, dist_to_vertex[j] - brakeMargin(j) - adv);
     pass_speed = std::min(pass_speed, std::sqrt(vertex_limit[j] * vertex_limit[j] + 2.f * a_p * d));
   }
 
