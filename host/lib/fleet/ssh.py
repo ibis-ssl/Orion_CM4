@@ -1,5 +1,7 @@
 # このファイルは paramiko ベースの SSH/SFTP ラッパーを担当する。
 # 接続確立、コマンド実行、ファイルの原子的転送、パスワード取得を提供する。
+import base64
+import glob
 import getpass
 import os
 import posixpath
@@ -29,7 +31,43 @@ class CommandResult:
         return self.exit_status == 0
 
 
+def _identity_agent_keys():
+    """ssh-agent の鍵のうち、~/.ssh/id_*.pub に対応するものを返す（OpenSSH の提示順に近づける）。
+
+    agent に鍵が多いと、paramiko は agent の並び順に全部試し、sshd の MaxAuthTries(既定6)を
+    正しい鍵に届く前に使い切って "Too many authentication failures" で切られる。
+    OpenSSH は ~/.ssh の既定の鍵を先に提示するので同じ環境でも通る。それに合わせる。
+    """
+    blobs = []
+    for path in sorted(glob.glob(os.path.expanduser("~/.ssh/id_*.pub"))):
+        try:
+            fields = open(path, encoding="utf-8").read().split()
+            blobs.append(base64.b64decode(fields[1]))
+        except (OSError, IndexError, ValueError):
+            continue
+    try:
+        agent_keys = paramiko.Agent().get_keys()
+    except Exception:
+        return []
+    by_blob = {key.asbytes(): key for key in agent_keys}
+    return [by_blob[blob] for blob in blobs if blob in by_blob]
+
+
 def connect(host, *, password=None, key_filename=None, timeout=10.0, allow_unknown_host=False):
+    """paramiko.SSHClient へ接続する。鍵認証では ~/.ssh の既定の鍵に対応する agent 鍵を先に試す。"""
+    if password is None and key_filename is None:
+        for pkey in _identity_agent_keys():
+            try:
+                return _connect_once(host, pkey=pkey, timeout=timeout, allow_unknown_host=allow_unknown_host)
+            except paramiko.AuthenticationException:
+                continue
+    return _connect_once(
+        host, password=password, key_filename=key_filename, timeout=timeout,
+        allow_unknown_host=allow_unknown_host)
+
+
+def _connect_once(host, *, password=None, key_filename=None, pkey=None, timeout=10.0,
+                  allow_unknown_host=False):
     """paramiko.SSHClient へ接続する。
 
     password 指定時はパスワード認証、それ以外は key_filename または
@@ -58,7 +96,9 @@ def connect(host, *, password=None, key_filename=None, timeout=10.0, allow_unkno
         banner_timeout=timeout,
         auth_timeout=timeout,
     )
-    if password is not None:
+    if pkey is not None:
+        connect_kwargs.update(pkey=pkey, look_for_keys=False, allow_agent=False)
+    elif password is not None:
         connect_kwargs.update(password=password, look_for_keys=False, allow_agent=False)
     elif key_filename is not None:
         connect_kwargs.update(key_filename=key_filename, look_for_keys=False, allow_agent=False)
