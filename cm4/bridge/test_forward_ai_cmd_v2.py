@@ -293,6 +293,27 @@ class ForwardAiCmdV2Test(unittest.TestCase):
         time.sleep(.1)
         self.assertEqual(bridge.frames()[-1][FLAGS], 8)
 
+    def test_atlas_field_heading(self):
+        bridge = self.start(12850, extra_args=["--machine", "atlas"])
+        cmd = bytearray(build_command(1, 5, flags=0x25))
+        struct.pack_into(">HH2sBB4HBH", cmd, 24, 33067, 34338, b"A1", 0, 153,
+                         *([32767]*4), 1, 150)
+        cmd[43:51] = bytes(8)
+        fb = bytearray(build_feedback(0, 0))
+        fb[1] = 0xeb
+        struct.pack_into("<f", fb, 13, 90.0)
+        struct.pack_into(">4H", fb, 100, *([32767]*4))
+        fb[2] = feedback_crc8(fb)
+        bounds = bytearray(struct.pack("<8B8h", 171, 238, 0, 1, fb[4], fb[3], 15, 0, *([-8300,8300]*4)))
+        bounds[2] = frame_crc8(bounds)
+        for data in (fb, bounds):
+            bridge.tx.sendto(data, ("127.0.0.1", bridge.feedback_port))
+        bridge.send_command(cmd)
+        time.sleep(.05)
+        frame = bridge.frames()[-1]
+        self.assertEqual(frame[FLAGS], 0x25)
+        self.assertAlmostEqual(int.from_bytes(frame[32:34], "big"), 32767, delta=1)
+
     def test_atlas_unwind_and_stop(self):
         self.check_unwind(b"A1", 6553, 0, 0)
 

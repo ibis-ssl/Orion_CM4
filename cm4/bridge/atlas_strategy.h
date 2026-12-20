@@ -10,7 +10,7 @@
 struct AtlasStrategy {
   AtlasMotion motion;
   long long stamp = -1;
-  float angle[4]{}, rps[4]{}, yaw = 0;
+  float angle[4]{}, rps[4]{}, yaw = 0, field_yaw = 0;
   bool valid = false, ranged = false, winding = false;
   long long range_stamp = -1, quiet = -1;
   long long started = -1, aligned = -1;
@@ -90,9 +90,10 @@ struct AtlasStrategy {
     auto p = reinterpret_cast<const uint8_t *>(frame);
     cycle = p[4]; echo = p[3];
     stamp = now;
+    std::memcpy(&field_yaw, p+13, 4);
     std::memcpy(&yaw, p+20, 4);
     std::memcpy(rps, p+72, sizeof rps);
-    valid = std::isfinite(yaw) && std::abs(yaw) <= 181;
+    valid = true;
     for (int i=0; i<4; ++i) {
       int code = raw(p+100+2*i);
       valid &= code != 65535 && std::isfinite(rps[i]);
@@ -112,6 +113,11 @@ struct AtlasStrategy {
     p[49] = 0;  // 上位専用。異常・停止時もMainへ転送しない。
     p[44] = 0;
     if (p[40]==1 && policy>Request) { reset(); return false; }
+    // Mainの帰還を使用する。Visionの有効bitで座標系を切り替えない。
+    const float reference = (p[22]&4) ? field_yaw : yaw;
+    if (!(p[22]&8) && (!std::isfinite(reference) || std::abs(reference)>181)) {
+      reset(); return false;
+    }
     const bool moving_command = raw(p+24)!=32767;
     if (p[28]=='A' && p[29]=='2') {
       if (!(p[22]&8) && (!valid || now-stamp>40 || !ranged || now-range_stamp>40)) {
@@ -132,7 +138,7 @@ struct AtlasStrategy {
       outside |= std::abs(angle[i]) > M_PI;
     }
     // 静止中は同じ車輪軸方向で中立に近い角度を固定する。
-    double heading = (raw(p+8)-32767)*M_PI/32767 - yaw*M_PI/180;
+    double heading = (raw(p+8)-32767)*M_PI/32767 - reference*M_PI/180;
     // 操舵で生じる受動回転・方位変化と、新しい操作を区別する。
     if (moving_command || raw(p+24)!=32767 || winding_heading!=raw(p+8)) {
       winding = finished = false;
@@ -164,7 +170,7 @@ struct AtlasStrategy {
     }
     p[44] = winding;
     double slow = std::clamp((0.15-speed)/0.10,0.0,1.0);
-    double direction = (raw(p+26)-32767)*0.001 - yaw*M_PI/180;
+    double direction = (raw(p+26)-32767)*0.001 - reference*M_PI/180;
     // 1 kHzの再評価で同じ指令の履歴を進めない。
     bool moving = raw(p+24)>32777;
     bool fresh = counter != p[1];

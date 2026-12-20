@@ -33,6 +33,19 @@ int main() {
   r[2]=feedbackCrc8(r+3,21);
   auto update=[&](int ms) {++p[1]; s.observe((char*)f,ms); s.bounds(r,ms); return s.plan(p,ms);};
   auto angle=[&](int i){return s.raw(p+32+2*i)-32767;};
+  // 相対0°、絶対90°でフィールド+Yは前方。Vision欠測でも基準は不変。
+  float absolute=90;
+  memcpy(f+13,&absolute,4);
+  word(p+26,34338);
+  p[22]=37;
+  assert(update(0) && std::abs(angle(0)-6283)<2);
+  p[22]=36;
+  assert(update(2) && std::abs(angle(0)-6283)<2);
+  absolute=NAN; memcpy(f+13,&absolute,4);
+  assert(!update(4));
+  p[22]=32;
+  word(p+26,32767);
+  s=AtlasStrategy{};
   assert(!s.plan(p,0));
   assert(update(0) && angle(0)==6283 && angle(1)==3142 && angle(2)==-6283 && angle(3)==-3142);
   word(p+24,32807);
