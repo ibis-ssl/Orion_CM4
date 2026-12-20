@@ -132,6 +132,7 @@ void printUsage(const char * argv0)
     "  --no-feedback-relay       購読者への feedback 再配信を行わない\n"
     "  --rate-hz 1000            制御レート\n"
     "  --path-follow             mode 4 の経路 (PATH_*) で目標点と通過速度を決める (既定は無効)\n"
+    "  --path-predict-body       経路追従の射影と制動にも機体座標の遅延補償を使う (既定は無効)\n"
     "  --path-corner-brake       経路追従で、通過してよい頂点の速度の上限を tolerance の円に入る時点で満たす (既定は無効)\n"
     "  --rx-delay-ms 0           crane -> CM4 経路への固定遅延\n"
     "  --rx-jitter-ms 0          同 ジッタ (一様分布 +-)\n"
@@ -275,6 +276,8 @@ bool parseOptions(int argc, char * argv[], Options * o)
       if (!next(&v)) return false;
       float m[4];
       if (sscanf(v, "%f,%f,%f,%f", &m[0], &m[1], &m[2], &m[3]) != 4 || !orion::setBodyVelocityMap(&o->control, m[0], m[1], m[2], m[3])) return false;
+    } else if (a == "--path-predict-body") {
+      o->control.path_predict_body = true;
     } else if (a == "--path-corner-brake") {
       o->control.path_corner_brake_at_tolerance = true;
     } else if (a == "--kp-cross") {

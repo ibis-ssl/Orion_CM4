@@ -214,7 +214,7 @@ void predictPositionForPath(
   const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2], uint64_t now_ms,
   bool has_heading, float heading, float predicted[2])
 {
-  if (config.latency_comp_body_enabled && has_heading && std::isfinite(heading)) {
+  if (config.path_predict_body && config.latency_comp_body_enabled && has_heading && std::isfinite(heading)) {
     predictPositionInBodyFrame(state, config, current_pos, now_ms, heading, predicted);
   } else {
     predictPosition(state, config, current_pos, now_ms, predicted);

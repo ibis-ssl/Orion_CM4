@@ -87,6 +87,10 @@ struct PositionControllerConfig
   // 頂点そのものに v_i を課すと、曲がり始めの速度が sqrt(v_i^2 + 2·a_p·tolerance) まで上がり、
   // 遅れの間に角の外へ膨らむ。既定は無効（従来どおり）。
   bool path_corner_brake_at_tolerance = false;
+  // 経路追従の射影と制動の予測位置にも、機体座標の遅延補償（latency_comp_body_s）を使う。無効（既定）なら
+  // 一律の latency_comp_s。8番機（前後 100・左右 220 ms）の向き 90° の直線 x で、有効にすると行き過ぎは減るが
+  // 5 cm 収束が 0.99 → 1.23 s に遅くなった（左右 220 ms は経路側が一律 100 ms のときに合わせた値）。
+  bool path_predict_body = false;
   float accel_limit[4] = {1e9f, 1e9f, 1e9f, 1e9f};
 };
 
@@ -228,9 +232,8 @@ void predictPositionInBodyFrame(
   const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2], uint64_t now_ms,
   float heading, float predicted[2]);
 
-// 経路追従の入力に使う予測位置。機体座標の遅延補償が有効で向きがあるときは predictPositionInBodyFrame、
-// それ以外は predictPosition。位置制御器の P 項と同じ遅れの扱いにそろえるため、経路の射影と制動もこれで計算する
-// （一律の latency_comp_s だけで射影すると、左右方向の遅れの補償が位置制御器より短くなる）。
+// 経路追従の入力に使う予測位置。path_predict_body と機体座標の遅延補償が有効で向きがあるときは
+// predictPositionInBodyFrame（位置制御器と同じ遅れの扱い）、それ以外は predictPosition（一律の latency_comp_s）。
 void predictPositionForPath(
   const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2], uint64_t now_ms,
   bool has_heading, float heading, float predicted[2]);

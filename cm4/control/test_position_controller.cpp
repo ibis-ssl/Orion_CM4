@@ -1358,6 +1358,7 @@ static void testPredictPositionForPathFollowsBodyFrame(void)
   PositionControllerConfig cfg;
   cfg.latency_comp_s = 0.1f;
   setBodyLatencyComp(&cfg, 100.f, 300.f);
+  cfg.path_predict_body = true;
   PositionControllerState state;
   PositionControllerInput in = freshInput();
   in.target_global_pos[0] = 30.f;
@@ -1378,6 +1379,10 @@ static void testPredictPositionForPathFollowsBodyFrame(void)
   orion::predictPosition(state, cfg, pos, 1000 + 300, uniform);
   orion::predictPositionForPath(state, cfg, pos, 1000 + 300, false, 0.f, without_heading);
   checkClose(without_heading[1], uniform[1], 1e-6f, "PathPredict: 向きが無ければ一律の窓");
+  cfg.path_predict_body = false;
+  float disabled[2];
+  orion::predictPositionForPath(state, cfg, pos, 1000 + 300, true, 0.f, disabled);
+  checkClose(disabled[1], uniform[1], 1e-6f, "PathPredict: path_predict_body が無効なら向きがあっても一律の窓");
 }
 
 static void testBodyLatencyCompDisabledIsIdentical(void)

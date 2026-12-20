@@ -71,6 +71,9 @@ def start_control():
     # 経路追従で、通過してよい頂点の速度の上限を tolerance の円に入る時点で満たすよう制動する。ORION_CM4_PATH_CORNER_BRAKE=1 のときだけ。
     if os.environ.get("ORION_CM4_PATH_CORNER_BRAKE") == "1":
         command.append("--path-corner-brake")
+    # 経路追従の射影と制動にも機体座標の遅延補償を使う。ORION_CM4_PATH_PREDICT_BODY=1 のときだけ。
+    if os.environ.get("ORION_CM4_PATH_PREDICT_BODY") == "1":
+        command.append("--path-predict-body")
     kp_cross = os.environ.get("ORION_CM4_KP_CROSS")
     if kp_cross:
         command.extend(["--kp-cross", kp_cross])
