@@ -72,7 +72,16 @@ struct PositionControllerConfig
   // body_map_enabled が false（既定）なら何もしない。設定は setBodyVelocityMap() で行う。
   bool body_map_enabled = false;
   float body_map_inv[4] = {1.f, 0.f, 0.f, 1.f};
+  // 機体座標の方向別の加速度の上限 [m/s^2]（x+（前）、x−（後）、y+（左）、y−（右））。有効なとき、
+  // 出力する速度指令の変化を機体座標の楕円（成分の符号で半径が変わる）に収める。ロボットが実際に出せる
+  // 加速度（8番機では前後方向より左右方向が小さい）を超える指令で、加速度が飽和して指令方向と実際の
+  // 加速方向がずれるのを避けるため。機体の向きが無いときは何もしない。setBodyAccelLimit() で設定する。
+  bool accel_limit_enabled = false;
+  float accel_limit[4] = {1e9f, 1e9f, 1e9f, 1e9f};
 };
+
+// 機体座標の方向別の加速度上限を設定する。各値が 0.5〜20 m/s^2 でなければ（NaN を含む）拒否して false。
+bool setBodyAccelLimit(PositionControllerConfig * config, float x_plus, float x_minus, float y_plus, float y_minus);
 
 // 機体座標の速度の写像 M（実際 = M · 指令）から補正用の逆行列を作って config へ入れる。
 // M が単位行列から大きく外れるとき（各要素の差が 0.5 以上、行列式が 0.3 以下）や非有限値は拒否して false。
@@ -161,6 +170,10 @@ struct PositionControllerState
   float history_vy[kCommandHistorySize] = {};
   int history_head = 0;   // 次に書く位置
   int history_count = 0;  // 有効な点数
+  // 直前に出した（加速度制限後の）速度指令。方向別の加速度制限の基準。
+  bool has_prev_cmd = false;
+  uint64_t prev_cmd_ms = 0;
+  float prev_cmd[2] = {0.f, 0.f};
   float integral[2] = {0.f, 0.f};
   float measured_velocity[2] = {0.f, 0.f};
   float last_pos[2] = {0.f, 0.f};

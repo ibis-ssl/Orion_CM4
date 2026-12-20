@@ -274,6 +274,7 @@ PositionControllerOutput computePositionControl(
     state->measured_velocity[0] = 0.f;
     state->measured_velocity[1] = 0.f;
     state->has_last_feedback = false;
+    state->has_prev_cmd = false;
     clearCommandHistory(state);
     PositionControllerOutput at_target;
     at_target.polar_velocity_r = 0.f;
@@ -323,6 +324,35 @@ PositionControllerOutput computePositionControl(
     clampNorm(state->integral[0], state->integral[1], max_integral);
   }
 
+  // 方向別の加速度制限（機体座標の楕円）。遅延補償の履歴には制限後の速度（実際に出す指令）を残す。
+  if (config.accel_limit_enabled && input.has_heading && std::isfinite(input.heading)) {
+    const float c = std::cos(input.heading);
+    const float s = std::sin(input.heading);
+    // 起動直後は静止から立ち上げる（前回の指令が無いので 0 とみなし、最初の 1 周期は 1 ms 分だけ進める）。
+    const float px = state->has_prev_cmd ? state->prev_cmd[0] : 0.f;
+    const float py = state->has_prev_cmd ? state->prev_cmd[1] : 0.f;
+    float dt_cmd = 0.001f;
+    if (state->has_prev_cmd) {
+      dt_cmd = std::min(0.1f, std::max(0.f, static_cast<float>(elapsedMs(input.now_ms, state->prev_cmd_ms)) * 1e-3f));
+    }
+    const float dbx = (c * (vx - px) + s * (vy - py));      // 機体座標の指令の変化
+    const float dby = (-s * (vx - px) + c * (vy - py));
+    const float lim_x = config.accel_limit[dbx >= 0.f ? 0 : 1] * dt_cmd;
+    const float lim_y = config.accel_limit[dby >= 0.f ? 2 : 3] * dt_cmd;
+    const float e = std::hypot(dbx / std::max(lim_x, 1e-9f), dby / std::max(lim_y, 1e-9f));
+    if (e > 1.f) {
+      const float k = 1.f / e;
+      const float lbx = dbx * k;
+      const float lby = dby * k;
+      vx = px + c * lbx - s * lby;
+      vy = py + s * lbx + c * lby;
+    }
+  }
+  state->has_prev_cmd = true;
+  state->prev_cmd_ms = input.now_ms;
+  state->prev_cmd[0] = vx;
+  state->prev_cmd[1] = vy;
+
   if (latencyCompEnabled(config)) {
     recordCommand(state, input.now_ms, vx, vy);
   } else {
@@ -363,6 +393,17 @@ bool setBodyVelocityMap(PositionControllerConfig * config, float m00, float m01,
   config->body_map_inv[2] = -m10 / det;
   config->body_map_inv[3] = m00 / det;
   config->body_map_enabled = true;
+  return true;
+}
+
+bool setBodyAccelLimit(PositionControllerConfig * config, float x_plus, float x_minus, float y_plus, float y_minus)
+{
+  const float v[4] = {x_plus, x_minus, y_plus, y_minus};
+  for (float a : v) {
+    if (!(a >= 0.5f && a <= 20.f)) return false;
+  }
+  for (int i = 0; i < 4; ++i) config->accel_limit[i] = v[i];
+  config->accel_limit_enabled = true;
   return true;
 }
 

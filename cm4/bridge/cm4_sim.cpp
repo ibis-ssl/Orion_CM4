@@ -262,6 +262,10 @@ bool parseOptions(int argc, char * argv[], Options * o)
     } else if (a == "--latency-comp-cross-ms") {
       if (!next(&v)) return false;
       o->control.latency_comp_cross_s = atof(v) * 0.001f;
+    } else if (a == "--body-accel-limit") {
+      if (!next(&v)) return false;
+      float m[4];
+      if (sscanf(v, "%f,%f,%f,%f", &m[0], &m[1], &m[2], &m[3]) != 4 || !orion::setBodyAccelLimit(&o->control, m[0], m[1], m[2], m[3])) return false;
     } else if (a == "--body-map") {
       if (!next(&v)) return false;
       float m[4];

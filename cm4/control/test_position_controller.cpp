@@ -1235,6 +1235,90 @@ static void testBodyMapKeepsSpeedLimit(void)
   check(out.polar_velocity_r <= 1.5f + 1e-4f, "BodyMap: 補正しても速度の上限を超えない");
 }
 
+// ---------------------------------------------------------------------------
+// 機体座標の方向別の加速度制限（--body-accel-limit）
+// ---------------------------------------------------------------------------
+
+// 同じ指令（遠い目標）を 1 ms ごとに出し続け、n ステップ後の出力速度（グローバル）を返す。
+static void runAccelLimited(const PositionControllerConfig & cfg, float heading, float tx, float ty, int steps, float * ox, float * oy)
+{
+  PositionControllerState state;
+  PositionControllerInput in = freshInput();
+  in.target_global_pos[0] = tx;
+  in.target_global_pos[1] = ty;
+  in.linear_velocity_limit = 3.0f;
+  in.has_heading = true;
+  in.heading = heading;
+  PositionControllerOutput out;
+  for (int step = 0; step < steps; ++step) {
+    in.now_ms = 1000 + static_cast<uint64_t>(step);
+    in.command_time_ms = in.now_ms;
+    in.feedback_time_ms = in.now_ms;
+    out = computePositionControl(in, cfg, &state);
+  }
+  *ox = vx(out);
+  *oy = vy(out);
+}
+
+static void testBodyAccelLimitRampsPerDirection(void)
+{
+  PositionControllerConfig cfg;
+  cfg.position_gain = 8.0f;
+  cfg.deceleration = 100.0f;
+  check(setBodyAccelLimit(&cfg, 4.0f, 5.0f, 2.0f, 2.0f), "AccelLimit: 妥当な値は受理される");
+  float x, y;
+  // 向き 0°、前（+x）へ 0.3 s: 加速度 4.0 → 約 1.2 m/s
+  runAccelLimited(cfg, 0.f, 20.f, 0.f, 300, &x, &y);
+  checkClose(x, 1.2f, 0.02f, "AccelLimit: 前方向は 4.0 m/s² で立ち上がる");
+  // 向き 0°、左（+y）へ 0.3 s: 加速度 2.0 → 約 0.6 m/s
+  runAccelLimited(cfg, 0.f, 0.f, 20.f, 300, &x, &y);
+  checkClose(y, 0.6f, 0.02f, "AccelLimit: 左方向は 2.0 m/s² で立ち上がる");
+  // 向き 90°（機体の前がグローバル +y）: グローバル +x は機体の右（y−）へ 2.0 m/s²
+  runAccelLimited(cfg, 1.5707963f, 20.f, 0.f, 300, &x, &y);
+  checkClose(x, 0.6f, 0.02f, "AccelLimit: 向きを変えると、機体座標の方向で制限される");
+}
+
+static void testBodyAccelLimitKeepsDirection(void)
+{
+  // 斜め指令は楕円に収まり、向きは指令の向きのまま（成分の比が保たれる）。
+  PositionControllerConfig cfg;
+  cfg.position_gain = 8.0f;
+  cfg.deceleration = 100.0f;
+  setBodyAccelLimit(&cfg, 4.0f, 4.0f, 2.0f, 2.0f);
+  float x, y;
+  runAccelLimited(cfg, 0.f, 20.f, 20.f, 200, &x, &y);  // 45° 方向の指令（機体座標）
+  // 楕円の境界: (x/(4t))² + (y/(2t))² = 1 かつ x = y のとき、t = 0.2 s で x = y = 0.2 / sqrt(1/16 + 1/4) ≈ 0.358
+  checkClose(x, y, 1e-3f, "AccelLimit: 斜め指令でも成分の比（向き）が保たれる");
+  checkClose(x, 0.2f / sqrtf(1.f / 16.f + 1.f / 4.f), 5e-3f, "AccelLimit: 斜め指令は楕円の境界に収まる");
+}
+
+static void testBodyAccelLimitDisabledIsIdentical(void)
+{
+  PositionControllerConfig plain;
+  PositionControllerConfig limited;
+  setBodyAccelLimit(&limited, 4.0f, 4.0f, 2.0f, 2.0f);
+  PositionControllerInput in = freshInput();
+  in.target_global_pos[0] = 0.5f;
+  in.target_global_pos[1] = 0.3f;
+  in.has_heading = false;  // 向きが無ければ制限しない
+  const PositionControllerOutput a = computeOnce(in, plain);
+  const PositionControllerOutput b = computeOnce(in, limited);
+  check(a.polar_velocity_r == b.polar_velocity_r && a.polar_velocity_theta == b.polar_velocity_theta, "AccelLimit: 向きが無ければ出力は変わらない");
+  PositionControllerConfig off;
+  in.has_heading = true;
+  const PositionControllerOutput c = computeOnce(in, off);
+  check(a.polar_velocity_r == c.polar_velocity_r && a.polar_velocity_theta == c.polar_velocity_theta, "AccelLimit: 無効（既定）なら変わらない");
+}
+
+static void testBodyAccelLimitRejectsBadValues(void)
+{
+  PositionControllerConfig cfg;
+  check(!setBodyAccelLimit(&cfg, 0.1f, 4.f, 2.f, 2.f), "AccelLimit: 小さすぎる値は拒否");
+  check(!setBodyAccelLimit(&cfg, 4.f, 40.f, 2.f, 2.f), "AccelLimit: 大きすぎる値は拒否");
+  check(!setBodyAccelLimit(&cfg, 4.f, 4.f, NAN, 2.f), "AccelLimit: 非有限値は拒否");
+  check(!cfg.accel_limit_enabled, "AccelLimit: 拒否したら有効にならない");
+}
+
 int main(void)
 {
   printf("position_controller unit test\n");
@@ -1298,6 +1382,12 @@ int main(void)
   testBodyMapDisabledOrNoHeadingIsIdentical();
   testBodyMapRejectsBadMatrix();
   testBodyMapKeepsSpeedLimit();
+
+  printf("\n-- 機体座標の方向別の加速度制限 --\n");
+  testBodyAccelLimitRampsPerDirection();
+  testBodyAccelLimitKeepsDirection();
+  testBodyAccelLimitDisabledIsIdentical();
+  testBodyAccelLimitRejectsBadValues();
 
   printf("\n%s (%d failure%s)\n", g_failures == 0 ? "PASS" : "FAIL", g_failures, g_failures == 1 ? "" : "s");
   return g_failures == 0 ? 0 : 1;
