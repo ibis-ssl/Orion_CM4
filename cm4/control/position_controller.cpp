@@ -311,13 +311,10 @@ PositionControllerOutput computePositionControl(
     clampNorm(state->integral[0], state->integral[1], max_integral);
   }
 
-  if (latencyCompEnabled(config)) {
-    recordCommand(state, input.now_ms, vx, vy);
-  } else {
-    clearCommandHistory(state);
-  }
+  float history_vx = vx;
+  float history_vy = vy;
 
-  // 機体座標の写像の補正（出力する指令だけを事前に歪ませる。遅延補償の履歴は意図した速度のまま）
+  // 機体座標の写像の補正（出力する指令だけを事前に歪ませる。遅延補償の履歴には、実際に進むと見込む速度を残す）
   if (config.body_map_enabled && input.has_heading && std::isfinite(input.heading)) {
     const float c = std::cos(input.heading);
     const float s = std::sin(input.heading);
@@ -328,7 +325,21 @@ PositionControllerOutput computePositionControl(
     const float cy = m[2] * bx + m[3] * by;
     vx = c * cx - s * cy;                // 機体 → グローバル
     vy = s * cx + c * cy;
+    const float corrected = std::hypot(vx, vy);
     clampNorm(vx, vy, std::max(max_velocity, 0.f));  // 補正で上限を超えないようにする
+    // 上限で縮めた分だけ、実際に進む速度も意図した速度より遅くなる。履歴も同じ比率で縮めないと、
+    // 予測位置が実際より先へ進む
+    if (corrected > 1e-6f) {
+      const float ratio = std::hypot(vx, vy) / corrected;
+      history_vx *= ratio;
+      history_vy *= ratio;
+    }
+  }
+
+  if (latencyCompEnabled(config)) {
+    recordCommand(state, input.now_ms, history_vx, history_vy);
+  } else {
+    clearCommandHistory(state);
   }
 
   PositionControllerOutput out;

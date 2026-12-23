@@ -883,6 +883,40 @@ static DelayedRun runDelayedPlant(const PositionControllerConfig & cfg, float de
   return run;
 }
 
+static void testBodyMapClampIsReflectedInHistory(void)
+{
+  // 左右方向に 0.88 倍しか進まない機体に、上限いっぱいの速度を左右方向へ出す。補正（1/0.88 倍）は上限で
+  // 消えるので、実際には上限の 0.88 倍で進む。予測位置の移動量もそれに合うこと。
+  PositionControllerConfig cfg;
+  cfg.latency_comp_s = 0.2f;
+  check(setBodyVelocityMap(&cfg, 1.f, 0.f, 0.f, 0.88f), "BodyMapHistory: 写像は受理される");
+  PositionControllerInput in = freshInput();
+  in.target_global_pos[0] = 30.f;
+  in.linear_velocity_limit = 2.0f;
+  in.has_heading = true;
+  in.heading = 1.5707963f;  // グローバル x が機体の左右方向
+  PositionControllerState state;
+  runSteps(&in, cfg, &state, 0, 300);
+  const float pos[2] = {0.f, 0.f};
+  float predicted[2];
+  predictPosition(state, cfg, pos, 1000 + 300, predicted);
+  checkClose(predicted[0], 2.0f * 0.88f * 0.2f, 0.01f, "BodyMapHistory: 上限で縮んだ速度で予測する");
+
+  // 上限に当たらなければ、意図した速度のまま
+  in.linear_velocity_limit = 3.0f;
+  in.target_global_pos[0] = 0.5f;  // kp 2.0 と補償で 1 m/s 未満
+  PositionControllerState slow;
+  PositionControllerConfig plain = cfg;
+  plain.body_map_enabled = false;
+  PositionControllerState slow_plain;
+  runSteps(&in, cfg, &slow, 0, 300);
+  runSteps(&in, plain, &slow_plain, 0, 300);
+  float a[2], b[2];
+  predictPosition(slow, cfg, pos, 1000 + 300, a);
+  predictPosition(slow_plain, plain, pos, 1000 + 300, b);
+  checkClose(a[0], b[0], 1e-5f, "BodyMapHistory: 上限に当たらなければ履歴は変わらない");
+}
+
 static void testLatencyCompIsOnByDefault(void)
 {
   // 設定を忘れた機体が補償なしで走ると、crane の既定の kp で行き過ぎる。既定で入っていることを固定する。
@@ -1207,6 +1241,7 @@ int main(void)
   testStaleVisionStops();
 
   printf("\n-- 遅延補償 --\n");
+  testBodyMapClampIsReflectedInHistory();
   testLatencyCompIsOnByDefault();
   testLatencyCompZeroOrInvalidDisables();
   testLatencyCompReducesOvershoot();
