@@ -597,6 +597,40 @@ class ForwardAiCmdV2Test(unittest.TestCase):
             self.assertAlmostEqual(r, 0.0, delta=1e-3, msg="vision 不可でも動いている")
             self.assertTrue(frame[FLAGS] & (1 << STOP_EMERGENCY_BIT))
 
+    def _elapsed_while_silent(self, port, elapsed_ms, silent_s):
+        """指令を 0.2 秒送ってから途切れさせ、途切れた後のフレームの (経過時間, 停止か) を返す。"""
+        bridge = self.start(port, extra_args=["--command-timeout-ms", "300", "--feedback-timeout-ms", "300"])
+        command = bytearray(build_command(1, POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE))
+        command[20:22] = struct.pack(">H", elapsed_ms)
+        for _ in range(10):  # 受信の準備ができる前の 1 発だけに頼らない
+            bridge.send_command(command)
+            bridge.send_feedback(0.0, 0.0)
+            time.sleep(0.02)
+        sent = len(bridge.frames())
+        deadline = time.time() + silent_s
+        while time.time() < deadline:
+            bridge.send_feedback(0.0, 0.0)
+            time.sleep(0.02)
+        return [((f[20] << 8) | f[21], bool(f[FLAGS] & (1 << STOP_EMERGENCY_BIT))) for f in bridge.frames()[sent:]]
+
+    def test_command_age_is_added_to_vision_elapsed(self):
+        """指令が途切れている間に送り直す Vision 座標には、指令が届いてからの時間を足すこと。
+
+        G474 は check_counter の変化で時間を数え直すので、CM4 が採番して送り直すと滞留時間が抜ける。
+        """
+        frames = self._elapsed_while_silent(12640, 33, 0.2)
+        elapsed = [e for e, stop in frames if not stop]
+        self.assertGreater(len(elapsed), 5)
+        self.assertGreater(elapsed[-1], 33 + 130, "途切れている時間だけ増える")
+        self.assertEqual(elapsed, sorted(elapsed))
+
+    def test_vision_stale_stop_matches_the_elapsed_sent_to_g474(self):
+        """G474 は 500 ms 超で走行を止める。CM4 も同じ値で判定し、キックも一緒に止めること。"""
+        frames = self._elapsed_while_silent(12650, 420, 0.2)
+        self.assertTrue(any(stop for _, stop in frames), "500 ms を超えたら止まる")
+        for elapsed, stop in frames:
+            self.assertEqual(stop, elapsed > 500, f"elapsed={elapsed}")
+
     def test_position_state_is_logged_in_normal_mode(self):
         """--debug なしの実運用モードで位置制御の状態表示が出ること。
 

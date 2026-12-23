@@ -69,6 +69,24 @@ inline void applySafetyStop(uint8_t * cmd)
   cmd[FLAGS] = (uint8_t)(cmd[FLAGS] & (uint8_t)~(1u << ENABLE_CHIP));
 }
 
+// 指令が CM4 に留まっていた時間を、Vision の経過時間（byte 20..21）へ足す。
+//
+// G474 は「LATENCY + ELAPSED + check_counter が最後に変わってからの時間」だけ、受けた Vision 座標を
+// odom で進める。位置制御では CM4 が check_counter を採番して古い指令の座標を送り直すので、
+// 最後の項が毎回 0 に戻り、指令が届いてからの時間が抜ける（指令が 90 ms 空くと 2 m/s で 18 cm）。
+// 停止判定（500 ms 超）が G474 とずれないように、CM4 の位置制御にも同じ値を渡すこと。
+inline uint16_t visionElapsedWithCommandAge(uint16_t elapsed_ms, uint64_t command_age_ms)
+{
+  const uint64_t room = 65535u - elapsed_ms;
+  return (uint16_t)(elapsed_ms + (command_age_ms > room ? room : command_age_ms));
+}
+
+inline void writeVisionElapsed(uint8_t * cmd, uint16_t elapsed_ms)
+{
+  cmd[ELAPSED_TIME_MS_SINCE_LAST_VISION_HIGH] = (uint8_t)(elapsed_ms >> 8);
+  cmd[ELAPSED_TIME_MS_SINCE_LAST_VISION_LOW] = (uint8_t)(elapsed_ms & 0xFF);
+}
+
 // CM4 が採番する check_counter の次の値。
 //
 // G474 の checkConnect2AI() も simulator-cli も「前回と同じ値」を無視するので、
