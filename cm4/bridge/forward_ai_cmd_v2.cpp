@@ -846,6 +846,10 @@ int main(int argc, char * argv[])
       fillCommandFields(&in, cmd);
       in.has_command = has_command;
       in.command_time_ms = (uint64_t)command_time_ms;
+      // 送り直す座標の古さに、指令が CM4 に留まっていた時間を含める。時刻合わせの影響を受けない単調時計で測る。
+      // cm4_sim は座標を feedback の値へ書き換えるので、この加算はしない。
+      in.elapsed_time_ms_since_last_vision =
+        visionElapsedWithCommandAge(cmd.elapsed_time_ms_since_last_vision, orion::monotonicNowMs() - command_rx_mono_ms);
       // crane の vision_global_pos ではなく G474 feedback の位置で閉じる。
       // crane 由来の位置で閉じると、今回ループの外へ出そうとしている無線経路が
       // そのままループの内側に戻ってしまう。
@@ -887,6 +891,8 @@ int main(int argc, char * argv[])
       // 使えない（doc/control_packet.md）。
       tx_check_counter = nextCheckCounter(tx_check_counter);
       uart_tx_buf[CHECK_COUNTER] = (char)tx_check_counter;
+
+      writeVisionElapsed((uint8_t *)uart_tx_buf, in.elapsed_time_ms_since_last_vision);
 
       applyPolarVelocity((uint8_t *)uart_tx_buf, control_out.polar_velocity_r, control_out.polar_velocity_theta);
 
