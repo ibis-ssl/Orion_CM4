@@ -51,7 +51,8 @@ def start_control():
     # 経路追従は既定で無効。ORION_CM4_PATH_FOLLOW=1 の機体だけ有効にする。
     if os.environ.get("ORION_CM4_PATH_FOLLOW") == "1":
         command.append("--path-follow")
-    # 位置制御の補正。未設定で無効。値の形式と範囲は doc/position_control.md を参照。
+    # 位置制御の補正。未設定なら ai_cmd_v2 の既定（遅延補償 100 ms、機体座標の補正なし）。
+    # 遅延補償を切るときは ORION_CM4_LATENCY_COMP_MS=0。値の形式と範囲は doc/position_control.md を参照。
     for env_name, option in (
         ("ORION_CM4_LATENCY_COMP_MS", "--latency-comp-ms"),
         ("ORION_CM4_LATENCY_COMP_BODY_MS", "--latency-comp-body-ms"),
@@ -67,9 +68,6 @@ def start_control():
     path_brake_lag_ms = os.environ.get("ORION_CM4_PATH_BRAKE_LAG_MS")
     if path_brake_lag_ms:
         command.extend(["--path-brake-lag-ms", path_brake_lag_ms])
-    # 経路追従の射影と制動にも機体座標の遅延補償を使う。ORION_CM4_PATH_PREDICT_BODY=1 のときだけ。
-    if os.environ.get("ORION_CM4_PATH_PREDICT_BODY") == "1":
-        command.append("--path-predict-body")
     subprocess.Popen(command)
 
     executable_path = os.path.join(bin_dir, "robot_feedback.out")

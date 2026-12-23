@@ -832,3 +832,9 @@ SSL TrackerWrapperPacketを受信し、指令速度・Main推定・Trackerの速
 ## 2026-12-21 8番機: 制動曲線の遅れの見込みを採用
 
 `--path-brake-lag-ms 100`（env `ORION_CM4_PATH_BRAKE_LAG_MS=100`）を 8番機で常に有効にした。crane の `bench_mixed_auto` で停止点の行き過ぎ 7 → 1.8 cm（1 周 +2 %）、8の字は τ = 150 ms でローブ時間 −6 %、`bench_corner` は 5 cm 収束 1.18 → 1.43 s（+21 %）。詳細は crane の `docs/logs/2026-12-21_orion8-path-inertia.md`。
+
+## 2026-12-23 遅延補償を既定で有効にし、--path-predict-body を削除
+
+crane の既定の kp（12）は遅延補償 100 ms があることを前提にしているが、環境変数を設定していない機体では補償が無効のままだった。設定を忘れた機体が補償なしで走らないように、`latency_comp_s` の既定を 0.1 s にした（切るときは `ORION_CM4_LATENCY_COMP_MS=0`）。`cm4_sim` も同じ既定になる。8番機以外の機体で 100 ms が合うかは確認していない。
+
+`--path-predict-body` は、8番機の実機（各 1 本）で 5 cm 収束が 0.99 → 1.23 s に遅くなり、使っていないので削除した。

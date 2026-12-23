@@ -69,9 +69,12 @@ float clampLatency(float tau)
   return std::min(tau, kMaxLatencyCompS);
 }
 
-// 一律（機体座標で分けないとき）の遅れ。
+}  // namespace
+
 float effectiveLatencyComp(const PositionControllerConfig & config) { return clampLatency(config.latency_comp_s); }
 
+namespace
+{
 // 履歴を使うか（一律の補償か、機体座標のどちらかの方向の補償が有効か）。
 bool latencyCompEnabled(const PositionControllerConfig & config)
 {
@@ -190,17 +193,6 @@ void predictPositionForController(
   }
 }
 }  // namespace
-
-void predictPositionForPath(
-  const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2], uint64_t now_ms,
-  bool has_heading, float heading, float predicted[2])
-{
-  if (config.path_predict_body && config.latency_comp_body_enabled && has_heading && std::isfinite(heading)) {
-    predictPositionInBodyFrame(state, config, current_pos, now_ms, heading, predicted);
-  } else {
-    predictPosition(state, config, current_pos, now_ms, predicted);
-  }
-}
 
 bool isCommandStale(bool has_command, uint64_t command_time_ms, uint64_t now_ms, const PositionControllerConfig & config)
 {

@@ -54,13 +54,16 @@ struct PositionControllerConfig
   // CLI オプションを生やしていないのは、実機と食い違った値を現地で設定できて
   // しまうと「CM4 は走らせているのに G474 は止めている」状態を作れるからである。
   uint32_t vision_age_limit_ms = 500;
-  // 速度指令から実際の位置に反映されるまでの遅れ [s]。0 で無効（既定。従来と同じ出力になる）。
+  // 速度指令から実際の位置に反映されるまでの遅れ [s]。既定は 0.1 s。0 を明示したときだけ無効。
+  //
+  // crane の既定の kp（12）は遅延補償があることを前提にした値で、補償なしでは行き過ぎる。
+  // 設定を忘れた機体が補償なしで走らないように、既定で有効にしている。
   //
   // 位置 current_pos は G474 が Vision の遅れ分の odom 移動量を足した外挿値で、指令への応答は
   // 速いが、指令から実速度が追従し終わるまでの遅れ（Main の加減速ランプ・UART・路面）は残る。
   // この遅れの間に出した速度指令の移動量を現在位置へ足した予測位置で、P 項と制動エンベロープを
   // 計算する。到達判定と積分は実位置のまま。許容範囲は 0..kMaxLatencyCompS。
-  float latency_comp_s = 0.0f;
+  float latency_comp_s = 0.1f;
   // 機体座標の速度の写像 M（実際に進む速度 = M · 指令した速度、行優先 m00 m01 m10 m11）の逆行列。
   // 重心の偏りなどで、指令した方向と実際に進む方向が機体の向きに対して違う機体の補正に使う。
   // body_map_enabled が false（既定）なら何もしない。設定は setBodyVelocityMap() で行う。
@@ -76,10 +79,6 @@ struct PositionControllerConfig
   // 頂点そのものに v_i を課すと、曲がり始めの速度が sqrt(v_i^2 + 2·a_p·tolerance) まで上がり、
   // 遅れの間に角の外へ膨らむ。既定は無効（従来どおり）。
   bool path_corner_brake_at_tolerance = false;
-  // 経路追従の射影と制動の予測位置にも、機体座標の遅延補償（latency_comp_body_s）を使う。無効（既定）なら
-  // 一律の latency_comp_s。8番機（前後 100・左右 220 ms）の向き 90° の直線 x で、有効にすると行き過ぎは減るが
-  // 5 cm 収束が 0.99 → 1.23 s に遅くなった（左右 220 ms は経路側が一律 100 ms のときに合わせた値）。
-  bool path_predict_body = false;
   // 経路追従の制動曲線（頂点・終点の速度の上限）に入れる応答の遅れ [s]（0..0.5）。
   // 予測位置（latency_comp_s）では補えない、指令の減速から実際の減速までの遅れを見込む。
   // 遅れの間は今の速度のまま進むとして v·τ + (v² − v_j²)/(2a) ≤ d を満たす v を上限にする
@@ -197,6 +196,9 @@ struct PositionControllerOutput
 // crane からのパケットが途絶したか。
 bool isCommandStale(bool has_command, uint64_t command_time_ms, uint64_t now_ms, const PositionControllerConfig & config);
 
+// 実際に使う一律の遅延補償 [s]。範囲外の設定は 0..kMaxLatencyCompS に丸める（負・NaN は 0）。
+float effectiveLatencyComp(const PositionControllerConfig & config);
+
 // 遅延補償の予測位置 = current_pos + 過去 latency_comp_s 秒に出した速度指令の移動量。
 // latency_comp_s <= 0 のときは current_pos をそのまま返す。経路追従の入力にも同じ位置を使うこと。
 void predictPosition(
@@ -207,12 +209,6 @@ void predictPosition(
 void predictPositionInBodyFrame(
   const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2], uint64_t now_ms,
   float heading, float predicted[2]);
-
-// 経路追従の入力に使う予測位置。path_predict_body と機体座標の遅延補償が有効で向きがあるときは
-// predictPositionInBodyFrame（位置制御器と同じ遅れの扱い）、それ以外は predictPosition（一律の latency_comp_s）。
-void predictPositionForPath(
-  const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2], uint64_t now_ms,
-  bool has_heading, float heading, float predicted[2]);
 
 // 位置指令から速度指令を計算する。
 PositionControllerOutput computePositionControl(
