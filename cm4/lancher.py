@@ -60,6 +60,16 @@ def start_control():
         value = os.environ.get(env_name)
         if value:
             command.extend([option, value])
+    # 経路追従で、通過してよい頂点の速度の上限を tolerance の円に入る時点で満たすよう制動する。ORION_CM4_PATH_CORNER_BRAKE=1 のときだけ。
+    if os.environ.get("ORION_CM4_PATH_CORNER_BRAKE") == "1":
+        command.append("--path-corner-brake")
+    # 経路追従の制動曲線に入れる応答の遅れ [ms]。未設定なら無効。
+    path_brake_lag_ms = os.environ.get("ORION_CM4_PATH_BRAKE_LAG_MS")
+    if path_brake_lag_ms:
+        command.extend(["--path-brake-lag-ms", path_brake_lag_ms])
+    # 経路追従の射影と制動にも機体座標の遅延補償を使う。ORION_CM4_PATH_PREDICT_BODY=1 のときだけ。
+    if os.environ.get("ORION_CM4_PATH_PREDICT_BODY") == "1":
+        command.append("--path-predict-body")
     subprocess.Popen(command)
 
     executable_path = os.path.join(bin_dir, "robot_feedback.out")
