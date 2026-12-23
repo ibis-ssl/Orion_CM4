@@ -367,6 +367,17 @@ static void testUInt16Fields(void)
   check(back.elapsed_time_ms_since_last_vision == 0x1234, "uint16: elapsed_time_ms roundtrip");
 }
 
+void testCommandAgeIsAddedToElapsed()
+{
+  check(visionElapsedWithCommandAge(33, 0) == 33, "command age: 届いた直後は受けた値のまま");
+  check(visionElapsedWithCommandAge(200, 90) == 290, "command age: 加算する");
+  check(visionElapsedWithCommandAge(65500, 1000) == 65535, "command age: 巻き戻らずに最大値で止まる");
+  check(visionElapsedWithCommandAge(65535, 1) == 65535, "command age: 最大値のまま");
+  uint8_t cmd[64] = {};
+  writeVisionElapsed(cmd, 290);
+  check(cmd[ELAPSED_TIME_MS_SINCE_LAST_VISION_HIGH] == 1 && cmd[ELAPSED_TIME_MS_SINCE_LAST_VISION_LOW] == 34, "command age: big-endian で書く");
+}
+
 // --dump-offsets: Python テストが読むオフセット表を出力する。
 //
 // C++ 側は static_assert でレイアウトを固定しているが、Python テスト
@@ -559,6 +570,7 @@ int main(int argc, char * argv[])
   testModeArgsUnion();
   testClamp();
   testUInt16Fields();
+  testCommandAgeIsAddedToElapsed();
   testFeedbackCrc();
   testConfigPacketV3AndV2();
   testSequenceAndSanitize();
