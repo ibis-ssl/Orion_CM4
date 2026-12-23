@@ -1115,6 +1115,40 @@ static void testControllerUsesBodyLatencyWindow(void)
   checkClose(vy(d), vy(e), 1e-6f, "ControllerBody: 向きが無ければ一律の窓（機体座標の窓は使わない）");
 }
 
+static void testPredictPositionForPathFollowsBodyFrame(void)
+{
+  // 経路追従の予測位置は、機体座標の遅延補償が有効で向きがあれば位置制御器と同じ機体座標の窓、
+  // 向きが無ければ一律の latency_comp_s の窓になる。
+  PositionControllerConfig cfg;
+  cfg.latency_comp_s = 0.1f;
+  setBodyLatencyComp(&cfg, 100.f, 300.f);
+  cfg.path_predict_body = true;
+  PositionControllerState state;
+  PositionControllerInput in = freshInput();
+  in.target_global_pos[0] = 30.f;
+  in.target_global_pos[1] = 30.f;
+  in.linear_velocity_limit = 1.4142135f;
+  for (int step = 0; step < 300; ++step) {
+    in.now_ms = 1000 + static_cast<uint64_t>(step);
+    in.command_time_ms = in.now_ms;
+    in.feedback_time_ms = in.now_ms;
+    computePositionControl(in, cfg, &state);
+  }
+  const float pos[2] = {0.f, 0.f};
+  float body[2], with_heading[2], without_heading[2], uniform[2];
+  orion::predictPositionInBodyFrame(state, cfg, pos, 1000 + 300, 0.f, body);
+  orion::predictPositionForPath(state, cfg, pos, 1000 + 300, true, 0.f, with_heading);
+  checkClose(with_heading[0], body[0], 1e-6f, "PathPredict: 向きがあれば機体座標の窓（x）");
+  checkClose(with_heading[1], body[1], 1e-6f, "PathPredict: 向きがあれば機体座標の窓（y、左右 0.3 s）");
+  orion::predictPosition(state, cfg, pos, 1000 + 300, uniform);
+  orion::predictPositionForPath(state, cfg, pos, 1000 + 300, false, 0.f, without_heading);
+  checkClose(without_heading[1], uniform[1], 1e-6f, "PathPredict: 向きが無ければ一律の窓");
+  cfg.path_predict_body = false;
+  float disabled[2];
+  orion::predictPositionForPath(state, cfg, pos, 1000 + 300, true, 0.f, disabled);
+  checkClose(disabled[1], uniform[1], 1e-6f, "PathPredict: path_predict_body が無効なら向きがあっても一律の窓");
+}
+
 static void testBodyLatencyCompDisabledIsIdentical(void)
 {
   PositionControllerConfig plain;
@@ -1212,6 +1246,7 @@ int main(void)
   testBodyLatencyCompSplitsByHeading();
   testBodyLatencyCompDisabledIsIdentical();
   testBodyLatencyCompRejectsBadValues();
+  testPredictPositionForPathFollowsBodyFrame();
   testControllerUsesBodyLatencyWindow();
 
   printf("\n%s (%d failure%s)\n", g_failures == 0 ? "PASS" : "FAIL", g_failures, g_failures == 1 ? "" : "s");

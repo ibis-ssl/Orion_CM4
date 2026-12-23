@@ -133,6 +133,9 @@ void printUsage(const char * argv0)
     "  --no-feedback-relay       購読者への feedback 再配信を行わない\n"
     "  --rate-hz 1000            制御レート\n"
     "  --path-follow             mode 4 の経路 (PATH_*) で目標点と通過速度を決める (既定は無効)\n"
+    "  --path-predict-body       経路追従の射影と制動にも機体座標の遅延補償を使う (既定は無効)\n"
+    "  --path-corner-brake       経路追従で、通過してよい頂点の速度の上限を tolerance の円に入る時点で満たす (既定は無効)\n"
+    "  --path-brake-lag-ms <ms>  経路追従の制動曲線に入れる応答の遅れ (既定 0 = 無効、上限 500)\n"
     "  --rx-delay-ms 0           crane -> CM4 経路への固定遅延\n"
     "  --rx-jitter-ms 0          同 ジッタ (一様分布 +-)\n"
     "  --rx-loss-rate 0.0        同 パケットロス率 0.0..1.0\n"
@@ -266,6 +269,13 @@ bool parseOptions(int argc, char * argv[], Options * o)
     } else if (a == "--body-map") {
       if (!next(&v)) return false;
       if (!orion::parseBodyMapOption(v, &o->control)) return false;
+    } else if (a == "--path-predict-body") {
+      o->control.path_predict_body = true;
+    } else if (a == "--path-corner-brake") {
+      o->control.path_corner_brake_at_tolerance = true;
+    } else if (a == "--path-brake-lag-ms") {
+      if (!next(&v)) return false;
+      o->control.path_brake_lag_s = atof(v) * 0.001f;
     } else if (a == "--tolerance") {
       if (!next(&v)) return false;
       o->control.position_tolerance = atof(v);
@@ -838,7 +848,8 @@ int main(int argc, char * argv[])
         orion::PathCommand path_cmd;
         decodePathCommand(st.command, &path_cmd);
         orion::PathFollowInput path_in;
-        orion::predictPosition(st.control_state, opt.control, st.feedback_pos, now_ms, path_in.current_pos);
+        orion::predictPositionForPath(
+          st.control_state, opt.control, st.feedback_pos, now_ms, in.has_heading, in.heading, path_in.current_pos);
         path_in.linear_velocity_limit = cmd.linear_velocity_limit;
         path_in.feedback_time_ms = st.feedback_time_ms;
         path_in.now_ms = now_ms;

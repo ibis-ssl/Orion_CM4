@@ -392,6 +392,9 @@ void printUsage()
     "  --timing-seconds <seconds>  timing trace 記録時間 (既定 30 秒)\n"
     "  --passthrough               mode 4 でも位置制御せず素通しする (A/B 比較用)\n"
     "  --path-follow               mode 4 の経路 (PATH_*) を使って目標点と通過速度を決める (既定は無効)\n"
+    "  --path-predict-body         経路追従の射影と制動にも機体座標の遅延補償を使う (既定は無効)\n"
+    "  --path-corner-brake         経路追従で、通過してよい頂点の速度の上限を tolerance の円に入る時点で満たす (既定は無効)\n"
+    "  --path-brake-lag-ms <ms>    経路追従の制動曲線に入れる応答の遅れ (既定 0 = 無効、上限 500)\n"
     "  --kp / --decel / --tolerance                位置制御のゲイン・許容誤差\n"
     "  --latency-comp-ms <ms>      速度指令から位置に反映されるまでの遅れの補償 (既定 0 = 無効)\n"
     "  --latency-comp-body-ms <前後,左右> 機体座標の方向別の遅延補償 [ms]（既定は無効）\n"
@@ -474,6 +477,10 @@ int main(int argc, char * argv[])
   if (body_lat[0] != '\0' && !orion::parseBodyLatencyCompOption(body_lat, &control_config)) return 1;
   const char * body_map = getStringOption(argc, argv, "--body-map", "");
   if (body_map[0] != '\0' && !orion::parseBodyMapOption(body_map, &control_config)) return 1;
+  control_config.path_corner_brake_at_tolerance = hasFlag(argc, argv, "--path-corner-brake");
+  control_config.path_predict_body = hasFlag(argc, argv, "--path-predict-body");
+  // 経路追従の制動曲線に入れる応答の遅れ [ms]。0 で無効。
+  control_config.path_brake_lag_s = getFloatOption(argc, argv, "--path-brake-lag-ms", 0.f) * 0.001f;
   control_config.command_timeout_ms = (uint32_t)getIntOption(argc, argv, "--command-timeout-ms", (int)control_config.command_timeout_ms);
   control_config.feedback_timeout_ms = (uint32_t)getIntOption(argc, argv, "--feedback-timeout-ms", (int)control_config.feedback_timeout_ms);
   // --kp / --decel / --tolerance は起動時の初期値。crane が設定パケットを送ってくると
@@ -853,7 +860,8 @@ int main(int argc, char * argv[])
         decodePathCommand(reinterpret_cast<const uint8_t *>(latest_cmd), &path_cmd);
         orion::PathFollowInput path_in;
         // 経路上の射影と制動も、位置制御と同じ遅延補償済みの予測位置で行う。
-        orion::predictPosition(control_state, control_config, feedback_pos, (uint64_t)now_ms, path_in.current_pos);
+        orion::predictPositionForPath(
+          control_state, control_config, feedback_pos, (uint64_t)now_ms, in.has_heading, in.heading, path_in.current_pos);
         path_in.linear_velocity_limit = cmd.linear_velocity_limit;
         path_in.feedback_time_ms = (uint64_t)feedback_time_ms;
         path_in.now_ms = (uint64_t)now_ms;
