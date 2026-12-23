@@ -521,6 +521,7 @@ static void testDefaultGainsAreIdenticalToProportional(void)
   PositionControllerConfig cfg;
   check(cfg.integral_gain == 0.0f, "Defaults: ki の既定は 0");
   check(cfg.derivative_gain == 0.0f, "Defaults: kd の既定は 0");
+  cfg.latency_comp_s = 0.f;  // PID だけを見る（補償があると指令の履歴で出力が変わる）
 
   PositionControllerState state;
   PositionControllerInput in = freshInput();
@@ -747,6 +748,7 @@ static void testDerivativeDoesNotKickOnTargetStep(void)
   PositionControllerConfig cfg;
   cfg.position_gain = 1.0f;
   cfg.derivative_gain = 1.0f;
+  cfg.latency_comp_s = 0.f;  // D 項だけを見る
 
   PositionControllerState state;
   PositionControllerInput in = freshInput();
@@ -881,13 +883,55 @@ static DelayedRun runDelayedPlant(const PositionControllerConfig & cfg, float de
   return run;
 }
 
-static void testLatencyCompDefaultIsIdentical(void)
+static void testBodyMapClampIsReflectedInHistory(void)
 {
-  // 既定 (0)、明示的な 0、範囲外の値（負・NaN）は、補償なしと完全に同じ軌道になる。
+  // 左右方向に 0.88 倍しか進まない機体に、上限いっぱいの速度を左右方向へ出す。補正（1/0.88 倍）は上限で
+  // 消えるので、実際には上限の 0.88 倍で進む。予測位置の移動量もそれに合うこと。
+  PositionControllerConfig cfg;
+  cfg.latency_comp_s = 0.2f;
+  check(setBodyVelocityMap(&cfg, 1.f, 0.f, 0.f, 0.88f), "BodyMapHistory: 写像は受理される");
+  PositionControllerInput in = freshInput();
+  in.target_global_pos[0] = 30.f;
+  in.linear_velocity_limit = 2.0f;
+  in.has_heading = true;
+  in.heading = 1.5707963f;  // グローバル x が機体の左右方向
+  PositionControllerState state;
+  runSteps(&in, cfg, &state, 0, 300);
+  const float pos[2] = {0.f, 0.f};
+  float predicted[2];
+  predictPosition(state, cfg, pos, 1000 + 300, predicted);
+  checkClose(predicted[0], 2.0f * 0.88f * 0.2f, 0.01f, "BodyMapHistory: 上限で縮んだ速度で予測する");
+
+  // 上限に当たらなければ、意図した速度のまま
+  in.linear_velocity_limit = 3.0f;
+  in.target_global_pos[0] = 0.5f;  // kp 2.0 と補償で 1 m/s 未満
+  PositionControllerState slow;
+  PositionControllerConfig plain = cfg;
+  plain.body_map_enabled = false;
+  PositionControllerState slow_plain;
+  runSteps(&in, cfg, &slow, 0, 300);
+  runSteps(&in, plain, &slow_plain, 0, 300);
+  float a[2], b[2];
+  predictPosition(slow, cfg, pos, 1000 + 300, a);
+  predictPosition(slow_plain, plain, pos, 1000 + 300, b);
+  checkClose(a[0], b[0], 1e-5f, "BodyMapHistory: 上限に当たらなければ履歴は変わらない");
+}
+
+static void testLatencyCompIsOnByDefault(void)
+{
+  // 設定を忘れた機体が補償なしで走ると、crane の既定の kp で行き過ぎる。既定で入っていることを固定する。
+  const PositionControllerConfig cfg;
+  checkClose(cfg.latency_comp_s, 0.1f, 1e-6f, "LatencyComp: 既定で 100 ms が入る");
+}
+
+static void testLatencyCompZeroOrInvalidDisables(void)
+{
+  // 明示的な 0 と範囲外の値（負・NaN）は、どれも補償なしの同じ軌道になる。
   // kp を高くして制動エンベロープが支配的になる条件（経路追従の終端と同じ。余裕がなく、遅れがそのまま行き過ぎになる）で見る。
   PositionControllerConfig base;
   base.position_gain = 8.0f;
   base.deceleration = 4.5f;
+  base.latency_comp_s = 0.f;  // 補償なし
   const DelayedRun a = runDelayedPlant(base, 0.1f, 4.5f, 1.3f, 2.0f);
   PositionControllerConfig zero = base;
   zero.latency_comp_s = 0.f;
@@ -907,6 +951,7 @@ static void testLatencyCompReducesOvershoot(void)
   PositionControllerConfig base;
   base.position_gain = 8.0f;
   base.deceleration = 4.5f;
+  base.latency_comp_s = 0.f;  // 補償なし
   const DelayedRun none = runDelayedPlant(base, 0.1f, 4.5f, 1.3f, 2.0f);
 
   PositionControllerConfig comp = base;
@@ -1115,40 +1160,6 @@ static void testControllerUsesBodyLatencyWindow(void)
   checkClose(vy(d), vy(e), 1e-6f, "ControllerBody: 向きが無ければ一律の窓（機体座標の窓は使わない）");
 }
 
-static void testPredictPositionForPathFollowsBodyFrame(void)
-{
-  // 経路追従の予測位置は、機体座標の遅延補償が有効で向きがあれば位置制御器と同じ機体座標の窓、
-  // 向きが無ければ一律の latency_comp_s の窓になる。
-  PositionControllerConfig cfg;
-  cfg.latency_comp_s = 0.1f;
-  setBodyLatencyComp(&cfg, 100.f, 300.f);
-  cfg.path_predict_body = true;
-  PositionControllerState state;
-  PositionControllerInput in = freshInput();
-  in.target_global_pos[0] = 30.f;
-  in.target_global_pos[1] = 30.f;
-  in.linear_velocity_limit = 1.4142135f;
-  for (int step = 0; step < 300; ++step) {
-    in.now_ms = 1000 + static_cast<uint64_t>(step);
-    in.command_time_ms = in.now_ms;
-    in.feedback_time_ms = in.now_ms;
-    computePositionControl(in, cfg, &state);
-  }
-  const float pos[2] = {0.f, 0.f};
-  float body[2], with_heading[2], without_heading[2], uniform[2];
-  orion::predictPositionInBodyFrame(state, cfg, pos, 1000 + 300, 0.f, body);
-  orion::predictPositionForPath(state, cfg, pos, 1000 + 300, true, 0.f, with_heading);
-  checkClose(with_heading[0], body[0], 1e-6f, "PathPredict: 向きがあれば機体座標の窓（x）");
-  checkClose(with_heading[1], body[1], 1e-6f, "PathPredict: 向きがあれば機体座標の窓（y、左右 0.3 s）");
-  orion::predictPosition(state, cfg, pos, 1000 + 300, uniform);
-  orion::predictPositionForPath(state, cfg, pos, 1000 + 300, false, 0.f, without_heading);
-  checkClose(without_heading[1], uniform[1], 1e-6f, "PathPredict: 向きが無ければ一律の窓");
-  cfg.path_predict_body = false;
-  float disabled[2];
-  orion::predictPositionForPath(state, cfg, pos, 1000 + 300, true, 0.f, disabled);
-  checkClose(disabled[1], uniform[1], 1e-6f, "PathPredict: path_predict_body が無効なら向きがあっても一律の窓");
-}
-
 static void testBodyLatencyCompDisabledIsIdentical(void)
 {
   PositionControllerConfig plain;
@@ -1230,7 +1241,9 @@ int main(void)
   testStaleVisionStops();
 
   printf("\n-- 遅延補償 --\n");
-  testLatencyCompDefaultIsIdentical();
+  testBodyMapClampIsReflectedInHistory();
+  testLatencyCompIsOnByDefault();
+  testLatencyCompZeroOrInvalidDisables();
   testLatencyCompReducesOvershoot();
   testLatencyCompAtTargetUsesRealPosition();
   testLatencyCompStopClearsHistory();
@@ -1246,7 +1259,6 @@ int main(void)
   testBodyLatencyCompSplitsByHeading();
   testBodyLatencyCompDisabledIsIdentical();
   testBodyLatencyCompRejectsBadValues();
-  testPredictPositionForPathFollowsBodyFrame();
   testControllerUsesBodyLatencyWindow();
 
   printf("\n%s (%d failure%s)\n", g_failures == 0 ? "PASS" : "FAIL", g_failures, g_failures == 1 ? "" : "s");

@@ -301,7 +301,7 @@ static RunResult runClosedLoop(
     PathFollowInput pin;
     // 実機（forward_ai_cmd_v2）と同じく、経路の射影は遅延補償の予測位置で行う（遅延補償が無効なら実位置）。
     const float fb[2] = {feedback_pos.x, feedback_pos.y};
-    orion::predictPositionForPath(cs, config, fb, now, false, 0.f, pin.current_pos);
+    orion::predictPosition(cs, config, fb, now, pin.current_pos);
     pin.linear_velocity_limit = limit_v;
     pin.feedback_time_ms = feedback_time;
     pin.now_ms = now;

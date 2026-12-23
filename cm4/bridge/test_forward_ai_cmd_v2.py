@@ -437,7 +437,8 @@ class ForwardAiCmdV2Test(unittest.TestCase):
         実機バイナリ側でも同じ経路 (config_packet.h) を通ることを押さえる。
         シミュレータ側だけ検査していると、現地で効かないことに実機で気付く。
         """
-        bridge = self.start(12490)
+        # kp を速度指令から読み取るので、出力を変える遅延補償は切る
+        bridge = self.start(12490, extra_args=["--latency-comp-ms", "0"])
 
         def drive_and_measure(seconds=0.4):
             # 目標まで 0.1 m。制動エンベロープ sqrt(2*3*0.1)=0.77 m/s なので
@@ -596,6 +597,16 @@ class ForwardAiCmdV2Test(unittest.TestCase):
             r = dec(frame[CONTROL_MODE_ARGS], frame[CONTROL_MODE_ARGS + 1], 32.767)
             self.assertAlmostEqual(r, 0.0, delta=1e-3, msg="vision 不可でも動いている")
             self.assertTrue(frame[FLAGS] & (1 << STOP_EMERGENCY_BIT))
+
+    def test_latency_comp_is_on_by_default_and_logged(self):
+        """遅延補償は指定しなくても 100 ms で入り、0 を明示したときだけ切れること。"""
+        for port, args, expected in ((12620, [], "latency comp 100 ms"),
+                                     (12630, ["--latency-comp-ms", "0"], "latency comp 0 ms")):
+            bridge = self.start(port, extra_args=args)
+            deadline = time.time() + 2.0
+            while expected not in bridge._read_log() and time.time() < deadline:
+                time.sleep(0.02)
+            self.assertIn(expected, bridge._read_log())
 
     def _elapsed_while_silent(self, port, elapsed_ms, silent_s):
         """指令を 0.2 秒送ってから途切れさせ、途切れた後のフレームの (経過時間, 停止か) を返す。"""

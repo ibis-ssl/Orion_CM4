@@ -392,11 +392,10 @@ void printUsage()
     "  --timing-seconds <seconds>  timing trace 記録時間 (既定 30 秒)\n"
     "  --passthrough               mode 4 でも位置制御せず素通しする (A/B 比較用)\n"
     "  --path-follow               mode 4 の経路 (PATH_*) を使って目標点と通過速度を決める (既定は無効)\n"
-    "  --path-predict-body         経路追従の射影と制動にも機体座標の遅延補償を使う (既定は無効)\n"
     "  --path-corner-brake         経路追従で、通過してよい頂点の速度の上限を tolerance の円に入る時点で満たす (既定は無効)\n"
     "  --path-brake-lag-ms <ms>    経路追従の制動曲線に入れる応答の遅れ (既定 0 = 無効、上限 500)\n"
     "  --kp / --decel / --tolerance                位置制御のゲイン・許容誤差\n"
-    "  --latency-comp-ms <ms>      速度指令から位置に反映されるまでの遅れの補償 (既定 0 = 無効)\n"
+    "  --latency-comp-ms <ms>      速度指令から位置に反映されるまでの遅れの補償 (既定 100、0 で無効)\n"
     "  --latency-comp-body-ms <前後,左右> 機体座標の方向別の遅延補償 [ms]（既定は無効）\n"
     "  --body-map <m00,m01,m10,m11> 機体座標の速度の写像 (実際 = M・指令)。逆行列で指令を補正 (既定は無効)\n"
     "  --command-timeout-ms / --feedback-timeout-ms  安全停止までの無通信時間\n"
@@ -470,7 +469,7 @@ int main(int argc, char * argv[])
   control_config.deceleration = getFloatOption(argc, argv, "--decel", control_config.deceleration);
   control_config.position_tolerance = getFloatOption(argc, argv, "--tolerance", control_config.position_tolerance);
   // 速度指令から位置に反映されるまでの遅れの補償 [ms]。0 で無効。設定パケットでは変わらない（起動時のみ）。
-  control_config.latency_comp_s = getFloatOption(argc, argv, "--latency-comp-ms", 0.f) * 0.001f;
+  control_config.latency_comp_s = getFloatOption(argc, argv, "--latency-comp-ms", control_config.latency_comp_s * 1000.f) * 0.001f;
   // 機体座標の方向別の遅延補償 [ms]（前後,左右）と速度の写像 M（実際 = M · 指令）。
   // 例: --latency-comp-body-ms 100,220 --body-map 0.993,0.089,0.102,0.88
   const char * body_lat = getStringOption(argc, argv, "--latency-comp-body-ms", "");
@@ -478,7 +477,6 @@ int main(int argc, char * argv[])
   const char * body_map = getStringOption(argc, argv, "--body-map", "");
   if (body_map[0] != '\0' && !orion::parseBodyMapOption(body_map, &control_config)) return 1;
   control_config.path_corner_brake_at_tolerance = hasFlag(argc, argv, "--path-corner-brake");
-  control_config.path_predict_body = hasFlag(argc, argv, "--path-predict-body");
   // 経路追従の制動曲線に入れる応答の遅れ [ms]。0 で無効。
   control_config.path_brake_lag_s = getFloatOption(argc, argv, "--path-brake-lag-ms", 0.f) * 0.001f;
   control_config.command_timeout_ms = (uint32_t)getIntOption(argc, argv, "--command-timeout-ms", (int)control_config.command_timeout_ms);
@@ -500,6 +498,11 @@ int main(int argc, char * argv[])
   printf("passthrough %d / path-follow %d / tx rate %d Hz (%lld ms)\n", passthrough_forced, path_follow_enabled, tx_rate_hz, tx_period_ms);
   printf("control kp %.2f decel %.2f tol %.3f cmd-timeout %u ms fb-timeout %u ms\n", control_config.position_gain, control_config.deceleration,
     control_config.position_tolerance, control_config.command_timeout_ms, control_config.feedback_timeout_ms);
+  printf("latency comp %.0f ms / body %s", orion::effectiveLatencyComp(control_config) * 1000.f, control_config.latency_comp_body_enabled ? "" : "off");
+  if (control_config.latency_comp_body_enabled) {
+    printf("%.0f,%.0f ms", control_config.latency_comp_body_s[0] * 1000.f, control_config.latency_comp_body_s[1] * 1000.f);
+  }
+  printf(" / body-map %s\n", control_config.body_map_enabled ? "on" : "off");
 
   TimingTrace timing_trace;
   if (timing_trace_path) {
@@ -864,8 +867,7 @@ int main(int argc, char * argv[])
         decodePathCommand(reinterpret_cast<const uint8_t *>(latest_cmd), &path_cmd);
         orion::PathFollowInput path_in;
         // 経路上の射影と制動も、位置制御と同じ遅延補償済みの予測位置で行う。
-        orion::predictPositionForPath(
-          control_state, control_config, feedback_pos, (uint64_t)now_ms, in.has_heading, in.heading, path_in.current_pos);
+        orion::predictPosition(control_state, control_config, feedback_pos, (uint64_t)now_ms, path_in.current_pos);
         path_in.linear_velocity_limit = cmd.linear_velocity_limit;
         path_in.feedback_time_ms = (uint64_t)feedback_time_ms;
         path_in.now_ms = (uint64_t)now_ms;
