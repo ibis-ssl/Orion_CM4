@@ -11,15 +11,6 @@
 namespace orion
 {
 
-// --latency-comp-body-ms '前後,左右'（各 0〜400 ms）。不正なら理由を stderr へ出して false。
-inline bool parseBodyLatencyCompOption(const char * text, PositionControllerConfig * config)
-{
-  float l[2];
-  if (sscanf(text, "%f,%f", &l[0], &l[1]) == 2 && setBodyLatencyComp(config, l[0], l[1])) return true;
-  fprintf(stderr, "--latency-comp-body-ms は '前後,左右'（各 0〜400 ms）で指定してください: %s\n", text);
-  return false;
-}
-
 // --body-map 'm00,m01,m10,m11'（単位行列に近い値）。不正なら理由を stderr へ出して false。
 inline bool parseBodyMapOption(const char * text, PositionControllerConfig * config)
 {

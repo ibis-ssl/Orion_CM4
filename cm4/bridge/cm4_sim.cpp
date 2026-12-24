@@ -263,9 +263,6 @@ bool parseOptions(int argc, char * argv[], Options * o)
     } else if (a == "--latency-comp-ms") {
       if (!next(&v)) return false;
       o->control.latency_comp_s = atof(v) * 0.001f;
-    } else if (a == "--latency-comp-body-ms") {
-      if (!next(&v)) return false;
-      if (!orion::parseBodyLatencyCompOption(v, &o->control)) return false;
     } else if (a == "--body-map") {
       if (!next(&v)) return false;
       if (!orion::parseBodyMapOption(v, &o->control)) return false;
