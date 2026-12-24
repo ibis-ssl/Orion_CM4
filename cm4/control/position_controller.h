@@ -69,11 +69,6 @@ struct PositionControllerConfig
   // body_map_enabled が false（既定）なら何もしない。設定は setBodyVelocityMap() で行う。
   bool body_map_enabled = false;
   float body_map_inv[4] = {1.f, 0.f, 0.f, 1.f};
-  // 機体座標の方向別の遅延補償 [s]（前後方向、左右方向）。機体の左右方向は応答が前後方向より遅い
-  // （8番機の実測で約 80〜90 ms）。有効で機体の向きがあるとき、予測位置の遅れの積分窓を機体座標で分ける。
-  // setBodyLatencyComp() で設定する。
-  bool latency_comp_body_enabled = false;
-  float latency_comp_body_s[2] = {0.f, 0.f};
   // 経路追従で、通過してよい頂点の速度の上限 v_i を、頂点の tolerance の円に入る時点で満たすように制動する
   // （制動曲線の距離から tolerance を引く）。区間の切り替えは tolerance の円に入った時点で起きるので、
   // 頂点そのものに v_i を課すと、曲がり始めの速度が sqrt(v_i^2 + 2·a_p·tolerance) まで上がり、
@@ -85,9 +80,6 @@ struct PositionControllerConfig
   // （頂点の速度 v_j は下回らない）。0（既定）なら従来の sqrt(v_j² + 2·a·d)。
   float path_brake_lag_s = 0.f;
 };
-
-// 機体座標の方向別の遅延補償 [ms]（前後、左右）を設定する。各値が 0〜400 ms でなければ（NaN を含む）拒否して false。
-bool setBodyLatencyComp(PositionControllerConfig * config, float front_ms, float lateral_ms);
 
 // 機体座標の速度の写像 M（実際 = M · 指令）から補正用の逆行列を作って config へ入れる。
 // M が単位行列から大きく外れるとき（各要素の差が 0.5 以上、行列式が 0.3 以下）や非有限値は拒否して false。
@@ -204,11 +196,6 @@ float effectiveLatencyComp(const PositionControllerConfig & config);
 void predictPosition(
   const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2],
   uint64_t now_ms, float predicted[2]);
-
-// 機体座標（向き heading）の前後方向は latency_comp_body_s[0]、左右方向は [1] で遅れを分けた予測位置。
-void predictPositionInBodyFrame(
-  const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2], uint64_t now_ms,
-  float heading, float predicted[2]);
 
 // 位置指令から速度指令を計算する。
 PositionControllerOutput computePositionControl(

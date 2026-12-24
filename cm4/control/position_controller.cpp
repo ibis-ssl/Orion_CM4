@@ -75,13 +75,6 @@ float effectiveLatencyComp(const PositionControllerConfig & config) { return cla
 
 namespace
 {
-// 履歴を使うか（一律の補償か、機体座標のどちらかの方向の補償が有効か）。
-bool latencyCompEnabled(const PositionControllerConfig & config)
-{
-  const bool body = config.latency_comp_body_enabled && (clampLatency(config.latency_comp_body_s[0]) > 0.f || clampLatency(config.latency_comp_body_s[1]) > 0.f);
-  return body || effectiveLatencyComp(config) > 0.f;
-}
-
 // [now - tau, now] に出した速度指令の移動量。各点の指令は次の点の時刻まで（最後の点は now まで）保持される。
 void integrateRecentCommands(const PositionControllerState & state, uint64_t now_ms, float tau, double out[2])
 {
@@ -150,50 +143,6 @@ void predictPosition(
   predicted[1] += static_cast<float>(d[1]);
 }
 
-namespace
-{
-// 方向 direction（単位ベクトル）の成分は tau_dir、直交する成分は tau_perp の窓で積分した予測位置。
-void predictPositionSplit(
-  const PositionControllerState & state, float tau_dir, float tau_perp, const float current_pos[2], uint64_t now_ms,
-  const float direction[2], float predicted[2])
-{
-  double d_dir_window[2];
-  double d_perp_window[2];
-  integrateRecentCommands(state, now_ms, tau_dir, d_dir_window);
-  integrateRecentCommands(state, now_ms, tau_perp, d_perp_window);
-  const double ex = direction[0];
-  const double ey = direction[1];
-  const double along = d_dir_window[0] * ex + d_dir_window[1] * ey;
-  const double perp_dot = d_perp_window[0] * ex + d_perp_window[1] * ey;
-  predicted[0] = current_pos[0] + static_cast<float>(along * ex + (d_perp_window[0] - perp_dot * ex));
-  predicted[1] = current_pos[1] + static_cast<float>(along * ey + (d_perp_window[1] - perp_dot * ey));
-}
-}  // namespace
-
-void predictPositionInBodyFrame(
-  const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2], uint64_t now_ms,
-  float heading, float predicted[2])
-{
-  const float dir[2] = {std::cos(heading), std::sin(heading)};
-  predictPositionSplit(
-    state, clampLatency(config.latency_comp_body_s[0]), clampLatency(config.latency_comp_body_s[1]), current_pos, now_ms, dir, predicted);
-}
-
-namespace
-{
-// 位置制御器の P 項と制動エンベロープの予測位置。機体座標の遅延補償が有効で向きがあれば機体座標、なければ一律の latency_comp_s。
-void predictPositionForController(
-  const PositionControllerState & state, const PositionControllerConfig & config, const float current_pos[2], uint64_t now_ms,
-  bool has_heading, float heading, float predicted[2])
-{
-  if (config.latency_comp_body_enabled && has_heading && std::isfinite(heading)) {
-    predictPositionInBodyFrame(state, config, current_pos, now_ms, heading, predicted);
-  } else {
-    predictPosition(state, config, current_pos, now_ms, predicted);
-  }
-}
-}  // namespace
-
 bool isCommandStale(bool has_command, uint64_t command_time_ms, uint64_t now_ms, const PositionControllerConfig & config)
 {
   return !has_command || elapsedMs(now_ms, command_time_ms) > config.command_timeout_ms;
@@ -233,7 +182,7 @@ PositionControllerOutput computePositionControl(
   // 遅延補償: P 項と制動エンベロープは予測位置からの誤差で計算する。到達判定と積分は実位置のまま。
   // （予測位置で到達判定すると、走行中に予測が目標へ入った時点で速度 0 になり手前で止まる。）
   float predicted_pos[2];
-  predictPositionForController(*state, config, input.current_pos, input.now_ms, input.has_heading, input.heading, predicted_pos);
+  predictPosition(*state, config, input.current_pos, input.now_ms, predicted_pos);
   const float p_error_x = input.target_global_pos[0] - predicted_pos[0];
   const float p_error_y = input.target_global_pos[1] - predicted_pos[1];
   const float p_error_norm = std::hypot(p_error_x, p_error_y);
@@ -336,7 +285,7 @@ PositionControllerOutput computePositionControl(
     }
   }
 
-  if (latencyCompEnabled(config)) {
+  if (effectiveLatencyComp(config) > 0.f) {
     recordCommand(state, input.now_ms, history_vx, history_vy);
   } else {
     clearCommandHistory(state);
@@ -362,15 +311,6 @@ bool setBodyVelocityMap(PositionControllerConfig * config, float m00, float m01,
   config->body_map_inv[2] = -m10 / det;
   config->body_map_inv[3] = m00 / det;
   config->body_map_enabled = true;
-  return true;
-}
-
-bool setBodyLatencyComp(PositionControllerConfig * config, float front_ms, float lateral_ms)
-{
-  if (!(front_ms >= 0.f && front_ms <= kMaxLatencyCompS * 1000.f && lateral_ms >= 0.f && lateral_ms <= kMaxLatencyCompS * 1000.f)) return false;
-  config->latency_comp_body_s[0] = front_ms * 0.001f;
-  config->latency_comp_body_s[1] = lateral_ms * 0.001f;
-  config->latency_comp_body_enabled = true;
   return true;
 }
 
