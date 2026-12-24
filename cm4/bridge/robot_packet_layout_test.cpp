@@ -373,6 +373,9 @@ void testCommandAgeIsAddedToElapsed()
   check(visionElapsedWithCommandAge(200, 90) == 290, "command age: 加算する");
   check(visionElapsedWithCommandAge(65500, 1000) == 65535, "command age: 巻き戻らずに最大値で止まる");
   check(visionElapsedWithCommandAge(65535, 1) == 65535, "command age: 最大値のまま");
+  check(visionElapsedForStaleCommand(14, 114) == 114, "stale command: 減速中は足した値のまま");
+  check(visionElapsedForStaleCommand(14, 1042) == 499, "stale command: G474 の Vision 途絶の手前で止める");
+  check(visionElapsedForStaleCommand(500, 1042) == 500, "stale command: 元から途絶ならそのまま伝える");
   uint8_t cmd[64] = {};
   writeVisionElapsed(cmd, 290);
   check(cmd[ELAPSED_TIME_MS_SINCE_LAST_VISION_HIGH] == 1 && cmd[ELAPSED_TIME_MS_SINCE_LAST_VISION_LOW] == 34, "command age: big-endian で書く");

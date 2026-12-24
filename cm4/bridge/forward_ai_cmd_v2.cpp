@@ -892,7 +892,11 @@ int main(int argc, char * argv[])
       tx_check_counter = nextCheckCounter(tx_check_counter);
       uart_tx_buf[CHECK_COUNTER] = (char)tx_check_counter;
 
-      writeVisionElapsed((uint8_t *)uart_tx_buf, in.elapsed_time_ms_since_last_vision);
+      const bool command_stale = control_out.reason == orion::PositionControllerReason::CommandStale;
+      writeVisionElapsed(
+        (uint8_t *)uart_tx_buf, command_stale ? visionElapsedForStaleCommand(
+                                                  cmd.elapsed_time_ms_since_last_vision, in.elapsed_time_ms_since_last_vision)
+                                              : in.elapsed_time_ms_since_last_vision);
 
       applyPolarVelocity((uint8_t *)uart_tx_buf, control_out.polar_velocity_r, control_out.polar_velocity_theta);
 
