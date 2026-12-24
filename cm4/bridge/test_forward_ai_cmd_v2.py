@@ -642,6 +642,22 @@ class ForwardAiCmdV2Test(unittest.TestCase):
         for elapsed, stop in frames:
             self.assertEqual(stop, elapsed > 500, f"elapsed={elapsed}")
 
+    def test_command_loss_does_not_look_like_vision_loss_to_g474(self):
+        """crane が止まっただけのとき、G474 の Vision 途絶の警告（500 ms 以上でブザー）を鳴らさないこと。
+
+        CM4 は指令の途絶で既に停止を送っているので、足した滞留時間は 500 ms の手前で止める。
+        """
+        frames = self._elapsed_while_silent(12660, 14, 1.0)
+        self.assertTrue(frames[-1][1], "停止を送り続ける")
+        self.assertEqual(frames[-1][0], 499, "減速中の位置の補償のため、手前までは足す")
+        self.assertLess(max(e for e, _ in frames), 500)
+
+    def test_command_loss_keeps_real_vision_loss(self):
+        """crane が Vision の途絶を伝えた後に止まったら、その値を小さく見せないこと。"""
+        frames = self._elapsed_while_silent(12670, 700, 0.6)
+        self.assertGreaterEqual(min(e for e, _ in frames), 700)
+        self.assertTrue(all(stop for _, stop in frames))
+
     def test_position_state_is_logged_in_normal_mode(self):
         """--debug なしの実運用モードで位置制御の状態表示が出ること。
 

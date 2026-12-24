@@ -81,6 +81,18 @@ inline uint16_t visionElapsedWithCommandAge(uint16_t elapsed_ms, uint64_t comman
   return (uint16_t)(elapsed_ms + (command_age_ms > room ? room : command_age_ms));
 }
 
+// 指令の途絶で CM4 が停止を送っているときに、G474 へ送る経過時間。
+//
+// G474 はこの値が 500 ms 以上だと Vision 途絶とみなしてブザーを鳴らす。crane を止めただけで鳴らないように、
+// 滞留時間を足した値は 499 ms で止める。減速中も位置の補償は要るので、加算そのものはやめない。
+// 受けた値が元から 500 ms 以上（本当の Vision 途絶）なら、そのまま伝える。
+inline uint16_t visionElapsedForStaleCommand(uint16_t received_ms, uint16_t with_age_ms)
+{
+  constexpr uint16_t kBelowVisionLostMs = 499;
+  if (received_ms > kBelowVisionLostMs) return received_ms;
+  return with_age_ms < kBelowVisionLostMs ? with_age_ms : kBelowVisionLostMs;
+}
+
 inline void writeVisionElapsed(uint8_t * cmd, uint16_t elapsed_ms)
 {
   cmd[ELAPSED_TIME_MS_SINCE_LAST_VISION_HIGH] = (uint8_t)(elapsed_ms >> 8);
