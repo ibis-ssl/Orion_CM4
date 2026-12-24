@@ -640,6 +640,7 @@ int main(int argc, char * argv[])
   uint64_t feedback_rx_mono_ms = 0;
   uint8_t feedback_check_counter = 0;
   uint8_t last_tx_check_counter = 0;
+  PositionResync position_resync;
   SequenceTracker seq_tracker;
   orion::DiagEmitter diag_emitter;
   uint8_t build_id[4] = {};
@@ -809,6 +810,7 @@ int main(int argc, char * argv[])
         continue;
       }
       feedback_check_counter = decodeFeedbackCheckCounter(feedback_buf);
+      position_resync.onFeedback(feedback_check_counter, last_tx_check_counter);
       has_feedback = true;
       feedback_time_ms = now_ms;
       feedback_rx_mono_ms = orion::monotonicNowMs();
@@ -822,6 +824,9 @@ int main(int argc, char * argv[])
       pre_time = now_ms;
       last_cam_time = now_ms;
     }
+
+    const bool rx_command_stale = orion::isCommandStale(has_command, (uint64_t)command_time_ms, (uint64_t)now_ms, control_config);
+    if (rx_command_stale) position_resync.onCommandStale();
 
     // --- 送信パケットの組み立て ---
     memcpy(uart_tx_buf, latest_cmd, AI_CMD_V2_SIZE);
@@ -855,7 +860,8 @@ int main(int argc, char * argv[])
       // そのままループの内側に戻ってしまう。
       in.current_pos[0] = feedback_pos[0];
       in.current_pos[1] = feedback_pos[1];
-      in.has_feedback = has_feedback;
+      // 再開直後の G474 の位置は古い Vision 座標のままなので、新しい指令を反映するまで無いものとして止めておく。
+      in.has_feedback = has_feedback && !position_resync.waiting;
       in.feedback_time_ms = (uint64_t)feedback_time_ms;
       in.now_ms = (uint64_t)now_ms;
 
@@ -895,7 +901,7 @@ int main(int argc, char * argv[])
       const bool command_stale = control_out.reason == orion::PositionControllerReason::CommandStale;
       writeVisionElapsed(
         (uint8_t *)uart_tx_buf, command_stale ? visionElapsedForStaleCommand(
-                                                  cmd.elapsed_time_ms_since_last_vision, in.elapsed_time_ms_since_last_vision)
+                                                  cmd.elapsed_time_ms_since_last_vision, in.elapsed_time_ms_since_last_vision, cmd.latency_time_ms)
                                               : in.elapsed_time_ms_since_last_vision);
 
       applyPolarVelocity((uint8_t *)uart_tx_buf, control_out.polar_velocity_r, control_out.polar_velocity_theta);
@@ -1009,6 +1015,7 @@ int main(int argc, char * argv[])
     }
     if (do_send) {
       last_tx_check_counter = static_cast<uint8_t>(uart_tx_buf[CHECK_COUNTER]);
+      if (!rx_command_stale) position_resync.onFreshCommandSent(last_tx_check_counter, orion::monotonicNowMs());
     }
 
     // --- CM4 診断パケット送信 (20 Hz + 変化時最小 20 ms 間隔) ---

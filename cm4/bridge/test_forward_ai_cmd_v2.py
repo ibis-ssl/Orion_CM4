@@ -88,9 +88,10 @@ def build_command(check_counter, mode, target=(2.0, -1.0), velocity_limit=3.0, t
     return bytes(d)
 
 
-def build_feedback(x, y):
+def build_feedback(x, y, check_counter=0):
     fb = bytearray(FEEDBACK_SIZE)
     fb[0], fb[1] = FEEDBACK_SYNC
+    fb[3] = check_counter
     fb[FEEDBACK_POS_X_OFFSET:FEEDBACK_POS_X_OFFSET + 4] = struct.pack("<f", x)
     fb[FEEDBACK_POS_Y_OFFSET:FEEDBACK_POS_Y_OFFSET + 4] = struct.pack("<f", y)
     fb[2] = feedback_crc8(fb)
@@ -133,6 +134,7 @@ class Bridge(object):
         # 埋まって write_some がブロックし、制御ループごと止まる。
         self.drain_stop = False
         self.drain = None
+        self.pty_counter = 0
         if not debug:
             self.drain = threading.Thread(target=self._drain_pty, daemon=True)
             self.drain.start()
@@ -155,12 +157,18 @@ class Bridge(object):
         raise RuntimeError(f"ai_cmd_v2.out が {deadline_s}s 以内に起動を終えませんでした:\n" + self._read_log())
 
     def _drain_pty(self):
+        pending = b""
         while not self.drain_stop:
             try:
-                if not os.read(self.master, 4096):
-                    return
+                data = os.read(self.master, 4096)
             except OSError:
                 return
+            if not data:
+                return
+            pending += data
+            while len(pending) >= UART_PACKET_SIZE:
+                self.pty_counter = pending[CHECK_COUNTER]
+                pending = pending[UART_PACKET_SIZE:]
 
     def _read_log(self):
         self.log.flush()
@@ -176,8 +184,17 @@ class Bridge(object):
     def send_raw(self, payload):
         self.tx.sendto(payload, ("127.0.0.1", self.cmd_port))
 
-    def send_feedback(self, x, y):
-        self.tx.sendto(build_feedback(x, y), ("127.0.0.1", self.feedback_port))
+    def send_feedback(self, x, y, echo=None):
+        """G474 と同じく、最後に受けた指令の check_counter を返す。echo で上書きできる。"""
+        if echo is None:
+            echo = self.last_uart_counter()
+        self.tx.sendto(build_feedback(x, y, echo), ("127.0.0.1", self.feedback_port))
+
+    def last_uart_counter(self):
+        if self.drain is not None:
+            return self.pty_counter
+        latest = self.frames(latest=True)
+        return latest[0][CHECK_COUNTER] if latest else 0
 
     def send_config(self, kp, decel, tolerance, robot_id=0xFF):
         self.tx.sendto(build_config_packet(kp, decel, tolerance, robot_id), ("127.0.0.1", self.config_port))
@@ -608,10 +625,11 @@ class ForwardAiCmdV2Test(unittest.TestCase):
                 time.sleep(0.02)
             self.assertIn(expected, bridge._read_log())
 
-    def _elapsed_while_silent(self, port, elapsed_ms, silent_s):
+    def _elapsed_while_silent(self, port, elapsed_ms, silent_s, latency_ms=0):
         """指令を 0.2 秒送ってから途切れさせ、途切れた後のフレームの (経過時間, 停止か) を返す。"""
         bridge = self.start(port, extra_args=["--command-timeout-ms", "300", "--feedback-timeout-ms", "300"])
         command = bytearray(build_command(1, POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE))
+        command[18:20] = struct.pack(">H", latency_ms)
         command[20:22] = struct.pack(">H", elapsed_ms)
         for _ in range(10):  # 受信の準備ができる前の 1 発だけに頼らない
             bridge.send_command(command)
@@ -645,18 +663,49 @@ class ForwardAiCmdV2Test(unittest.TestCase):
     def test_command_loss_does_not_look_like_vision_loss_to_g474(self):
         """crane が止まっただけのとき、G474 の Vision 途絶の警告（500 ms 以上でブザー）を鳴らさないこと。
 
-        CM4 は指令の途絶で既に停止を送っているので、足した滞留時間は 500 ms の手前で止める。
+        CM4 は指令の途絶で既に停止を送っているので、足した滞留時間は途中で止める。
+        G474 は LATENCY と check_counter の変化からの時間も足して 500 ms を超えると、向きの Vision 補正もやめる。
         """
-        frames = self._elapsed_while_silent(12660, 14, 1.0)
+        frames = self._elapsed_while_silent(12660, 14, 1.0, latency_ms=100)
         self.assertTrue(frames[-1][1], "停止を送り続ける")
-        self.assertEqual(frames[-1][0], 499, "減速中の位置の補償のため、手前までは足す")
-        self.assertLess(max(e for e, _ in frames), 500)
+        self.assertEqual(frames[-1][0], 380, "減速中の位置の補償のため、手前までは足す")
+        self.assertLess(max(e for e, _ in frames) + 100, 500, "LATENCY を足しても向きの補正の範囲に収まる")
 
     def test_command_loss_keeps_real_vision_loss(self):
         """crane が Vision の途絶を伝えた後に止まったら、その値を小さく見せないこと。"""
         frames = self._elapsed_while_silent(12670, 700, 0.6)
         self.assertGreaterEqual(min(e for e, _ in frames), 700)
         self.assertTrue(all(stop for _, stop in frames))
+
+    def test_resume_waits_for_position_that_reflects_the_new_command(self):
+        """指令の再開直後は、新しい指令を反映した位置が G474 から返るまで止まっていること。
+
+        途絶中の G474 の位置は、最後に受けた Vision 座標に戻っている。機体が惰走していると実際と離れるので、
+        その位置で制御すると、止まっていてよい機体が一瞬走り出す（8番機で 3.2 m/s の指令が 10 ms 出た）。
+        """
+        bridge = self.start(12680)
+        far = build_command(1, POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE, target=(0.0, 0.0))
+        for _ in range(10):
+            bridge.send_command(far)
+            bridge.send_feedback(0.0, 0.0)
+            time.sleep(0.02)
+        for _ in range(15):  # crane 断。G474 は古い位置 (0, 0) を返し続ける
+            bridge.send_feedback(0.0, 0.0)
+            time.sleep(0.02)
+        old_echo = bridge.last_uart_counter()
+        sent = len(bridge.frames())
+        here = build_command(2, POSITION_TARGET_WITH_TERMINAL_VELOCITY_MODE, target=(0.5, 0.0))
+        for _ in range(15):  # 再開。位置はまだ古い指令のもの
+            bridge.send_command(here)
+            bridge.send_feedback(0.0, 0.0, echo=old_echo)
+            time.sleep(0.02)
+        for frame in bridge.frames()[sent:]:
+            self.assertTrue(frame[FLAGS] & (1 << STOP_EMERGENCY_BIT), "古い位置のまま走り出してはならない")
+        for _ in range(10):  # 新しい指令を反映した位置が返れば走る
+            bridge.send_command(here)
+            bridge.send_feedback(0.0, 0.0)
+            time.sleep(0.02)
+        self.assertFalse(bridge.frames()[-1][FLAGS] & (1 << STOP_EMERGENCY_BIT), "位置が揃ったら動ける")
 
     def test_position_state_is_logged_in_normal_mode(self):
         """--debug なしの実運用モードで位置制御の状態表示が出ること。

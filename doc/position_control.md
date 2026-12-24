@@ -63,7 +63,8 @@ v = clampNorm(v, min(linear_velocity_limit, 制動エンベロープ))
 - 経路追従へも同じ予測位置を渡す（`predictPosition()`）。
 - 範囲は 0〜0.4 s。範囲外（負・NaN）は 0 とみなす。
 - 位置 `current_pos`（G474 の `vision_based_position`）は、Vision の遅れ分の odom 移動量が加算済み。Vision の遅れ（約 110 ms）はここで補償されており、`latency_comp_s` が打ち消すのは指令から実速度に反映されるまでの残りの遅れである。Tracker 速度で測った制動の遅れ（0.2〜0.28 s）をそのまま入れてはならない（Vision の遅れの二重補償になる）。
-- 指令が途切れている間、CM4 は最後の指令の Vision 座標を送り直す。G474 は `check_counter` が変わるたびに時間を数え直すので、指令が CM4 に留まっていた時間を `ELAPSED_TIME_MS_SINCE_LAST_VISION` へ足して送る（位置制御のときだけ）。CM4 の停止判定（500 ms 超）にも同じ値を使い、G474 と同時に止まる。指令の途絶（`CommandStale`）で CM4 が停止を送っている間は、足した値を 499 ms で止める。G474 は 500 ms 以上を Vision 途絶とみなしてブザーを鳴らすので、止めないと crane を終了するたびに鳴る。
+- 指令が途切れている間、CM4 は最後の指令の Vision 座標を送り直す。G474 は `check_counter` が変わるたびに時間を数え直すので、指令が CM4 に留まっていた時間を `ELAPSED_TIME_MS_SINCE_LAST_VISION` へ足して送る（位置制御のときだけ）。CM4 の停止判定（500 ms 超）にも同じ値を使い、G474 と同時に止まる。指令の途絶（`CommandStale`）で CM4 が停止を送っている間は、足した値を「500 − `LATENCY_TIME_MS` − 20 ms」で止める。G474 は 500 ms 以上を Vision 途絶とみなしてブザーを鳴らし、`LATENCY_TIME_MS` などを足して 500 ms を超えると向きの Vision 補正もやめるため、止めないと crane の停止中に向きがずれていく。
+- 指令の途絶からの再開直後と起動直後は、G474 が新しい指令の `check_counter` を feedback で返すまで停止を続ける（理由は `FeedbackStale`）。途絶中の G474 の位置は最後に受けた Vision 座標に戻っていて、惰走した機体の実際の位置と離れているため。
 
 ### 機体座標の速度の写像の補正（`--body-map`）
 
