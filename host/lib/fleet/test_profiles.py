@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from cm4.deploy.device import API, DIRECT, TARGET, render, resolve
+from cm4.deploy.device import API, DIRECT, TARGET, WIFI, render, resolve
 from host.lib.fleet import deploy, inventory
 
 
@@ -27,7 +27,7 @@ class Profiles(unittest.TestCase):
     def test_api(self):
         config = resolve(dict(machine_no=3, profile="orion-cm4", interface="wifi1"))
         units = render(config, "ibis", "/home/ibis", "/home/ibis/Orion_CM4")
-        self.assertEqual(set(units), {API})
+        self.assertEqual(set(units), {API, WIFI})
         self.assertIn("INTERFACE=wifi1", units[API])
         self.assertIn("ORION_MACHINE_NO=3", units[API])
         self.assertIn("/dev/serial0", units[API])

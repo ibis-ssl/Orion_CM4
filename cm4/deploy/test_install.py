@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from cm4.deploy import install
-from cm4.deploy.device import API, DIRECT, TARGET, resolve
+from cm4.deploy.device import API, DIRECT, TARGET, WIFI, render, resolve
 
 
 class InstallTest(unittest.TestCase):
@@ -55,3 +55,15 @@ class InstallTest(unittest.TestCase):
                     self.assertEqual(file.read_text(), "old binary")
                 for name in names:
                     self.assertEqual((units / name).read_text(), "old unit")
+                self.assertFalse((units / WIFI).exists(), "起動に失敗したら、追加した unit も残さない")
+
+    def test_wifi_service_only_on_cm4(self):
+        for profile, expected in (("orion-cm4", True), ("atlas-zero", False)):
+            units = render(resolve(dict(machine_no=0, profile=profile)), "ibis", "/home/ibis", "/home/ibis/Orion_CM4")
+            self.assertEqual(WIFI in units, expected)
+
+    def test_wifi_service_failure_does_not_fail_deploy(self):
+        failure = install.subprocess.CalledProcessError(1, "systemctl")
+        with patch.object(install, "systemctl", side_effect=failure) as command:
+            install.enable_wifi_service()
+        command.assert_called_once_with("enable", WIFI)
