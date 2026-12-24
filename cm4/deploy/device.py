@@ -11,6 +11,7 @@ DEVICE = Path("/etc/ibis-robot/device.json")
 DIRECT = ("orion-feedback.service", "orion-command.service")
 TARGET = "orion-bridge.target"
 API = "control_server.service"
+WIFI = "orion-wifi-no-bgscan.service"
 
 
 def resolve(device):
@@ -64,7 +65,7 @@ def render(cfg, user, home, root):
         return Template(text).substitute(cfg, user=user, home=home, root=root, number=number, **extra)
 
     if cfg["startup"] == "api":
-        return {API: unit(API)}
+        return {API: unit(API), WIFI: unit(WIFI)}
     return {
         TARGET: unit(TARGET),
         DIRECT[0]: unit("bridge.service", role="feedback",

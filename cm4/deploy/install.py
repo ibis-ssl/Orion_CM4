@@ -10,9 +10,9 @@ import time
 import urllib.request
 
 if __package__:
-    from .device import API, DIRECT, TARGET, HERE, checked, render
+    from .device import API, DIRECT, TARGET, WIFI, HERE, checked, render
 else:
-    from device import API, DIRECT, TARGET, HERE, checked, render
+    from device import API, DIRECT, TARGET, WIFI, HERE, checked, render
 
 ROOT = HERE.parents[1]
 SYSTEM = Path("/etc/systemd/system")
@@ -45,6 +45,15 @@ def verify(cfg):
             except OSError:
                 pass
     raise RuntimeError("サービスの起動を確認できません")
+
+
+def enable_wifi_service():
+    """定期スキャンを止める常駐。無くてもブリッジは動くので、失敗しても配備は成功とする。"""
+    try:
+        systemctl("enable", WIFI)
+        systemctl("restart", WIFI)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        print(f"警告: Wi-Fi の定期スキャンを止める常駐を起動できません: {error}", file=sys.stderr)
 
 
 def install(stage, user):
@@ -102,6 +111,8 @@ def install(stage, user):
             if running:
                 systemctl("start", target)
             raise
+    if WIFI in units:
+        enable_wifi_service()
 
 
 if __name__ == "__main__":

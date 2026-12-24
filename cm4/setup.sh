@@ -18,6 +18,7 @@ APT_PACKAGES=(
   bc
   python3
   python3-dev
+  python3-gi
   python3-tk
   python3-pip
 )
