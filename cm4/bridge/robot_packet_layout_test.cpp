@@ -373,9 +373,31 @@ void testCommandAgeIsAddedToElapsed()
   check(visionElapsedWithCommandAge(200, 90) == 290, "command age: 加算する");
   check(visionElapsedWithCommandAge(65500, 1000) == 65535, "command age: 巻き戻らずに最大値で止まる");
   check(visionElapsedWithCommandAge(65535, 1) == 65535, "command age: 最大値のまま");
-  check(visionElapsedForStaleCommand(14, 114) == 114, "stale command: 減速中は足した値のまま");
-  check(visionElapsedForStaleCommand(14, 1042) == 499, "stale command: G474 の Vision 途絶の手前で止める");
-  check(visionElapsedForStaleCommand(500, 1042) == 500, "stale command: 元から途絶ならそのまま伝える");
+  check(visionElapsedForStaleCommand(14, 114, 100) == 114, "stale command: 減速中は足した値のまま");
+  check(visionElapsedForStaleCommand(14, 1042, 100) == 380, "stale command: LATENCY と合わせて 500 ms の手前で止める");
+  check(visionElapsedForStaleCommand(700, 1042, 100) == 700, "stale command: 元から途絶ならそのまま伝える");
+  check(visionElapsedForStaleCommand(14, 1042, 65535) == 14, "stale command: LATENCY が大きすぎても壊れない");
+  {
+    PositionResync resync;
+    resync.onFeedback(0, 0);
+    check(resync.waiting, "resync: 新しい指令を送る前の feedback では解除しない");
+    resync.onFreshCommandSent(198, 1000);
+    resync.onFreshCommandSent(3, 1010);
+    resync.onFeedback(190, 3);
+    check(resync.waiting, "resync: 再開前の番号では解除しない");
+    resync.onFeedback(2, 3);
+    check(!resync.waiting, "resync: 番号が一巡しても再開後の番号で解除する");
+    resync.onCommandStale();
+    resync.onFreshCommandSent(10, 2000);
+    resync.onFreshCommandSent(150, 2101);
+    resync.onFeedback(20, 150);
+    check(resync.waiting, "resync: 返事が無いまま古くなった起点は取り直す");
+    resync.onFreshCommandSent(5, 2202);
+    resync.onFeedback(20, 90);
+    check(resync.waiting, "resync: 変わらない返事は、番号が一巡して範囲に入っても受け付けない");
+    resync.onFeedback(30, 90);
+    check(!resync.waiting, "resync: 返事が進めば解除する");
+  }
   uint8_t cmd[64] = {};
   writeVisionElapsed(cmd, 290);
   check(cmd[ELAPSED_TIME_MS_SINCE_LAST_VISION_HIGH] == 1 && cmd[ELAPSED_TIME_MS_SINCE_LAST_VISION_LOW] == 34, "command age: big-endian で書く");

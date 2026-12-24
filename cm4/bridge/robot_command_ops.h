@@ -83,14 +83,19 @@ inline uint16_t visionElapsedWithCommandAge(uint16_t elapsed_ms, uint64_t comman
 
 // 指令の途絶で CM4 が停止を送っているときに、G474 へ送る経過時間。
 //
-// G474 はこの値が 500 ms 以上だと Vision 途絶とみなしてブザーを鳴らす。crane を止めただけで鳴らないように、
-// 滞留時間を足した値は 499 ms で止める。減速中も位置の補償は要るので、加算そのものはやめない。
-// 受けた値が元から 500 ms 以上（本当の Vision 途絶）なら、そのまま伝える。
-inline uint16_t visionElapsedForStaleCommand(uint16_t received_ms, uint16_t with_age_ms)
+// G474 は、この値が 500 ms 以上だと Vision 途絶とみなしてブザーを鳴らす。さらに LATENCY と、check_counter が
+// 変わってからの時間を足して 500 ms を超えると、機体の向きの Vision 補正をやめる（ジャイロのずれが溜まる）。
+// crane を止めただけでどちらも起きないように、滞留時間を足した値を手前で止める。減速中も位置の補償は要るので、
+// 加算そのものはやめない。受けた値が元から上限以上なら、そのまま伝える。
+inline uint16_t visionElapsedForStaleCommand(uint16_t received_ms, uint16_t with_age_ms, uint16_t latency_ms)
 {
-  constexpr uint16_t kBelowVisionLostMs = 499;
-  if (received_ms > kBelowVisionLostMs) return received_ms;
-  return with_age_ms < kBelowVisionLostMs ? with_age_ms : kBelowVisionLostMs;
+  constexpr uint16_t kVisionAgeLimitMs = 500;
+  constexpr uint16_t kResendMarginMs = 20;  // 送り直しの間隔（既定 10 ms）の分
+  const uint16_t used = (uint16_t)(latency_ms < kVisionAgeLimitMs ? latency_ms : kVisionAgeLimitMs);
+  const uint16_t room = (uint16_t)(kVisionAgeLimitMs - used);
+  const uint16_t limit = room > kResendMarginMs ? (uint16_t)(room - kResendMarginMs) : (uint16_t)0;
+  if (received_ms >= limit) return received_ms;
+  return with_age_ms < limit ? with_age_ms : limit;
 }
 
 inline void writeVisionElapsed(uint8_t * cmd, uint16_t elapsed_ms)
@@ -104,6 +109,45 @@ inline void writeVisionElapsed(uint8_t * cmd, uint16_t elapsed_ms)
 // G474 の checkConnect2AI() も simulator-cli も「前回と同じ値」を無視するので、
 // 送信ごとに必ず変えなければならない。crane と同じ 0..200 の巡回にしてある。
 inline uint8_t nextCheckCounter(uint8_t current) { return (current >= 200) ? 0 : (uint8_t)(current + 1); }
+
+// 指令の途絶から再開したとき、G474 の位置が新しい指令を反映するまで待つための状態。
+//
+// 途絶中の G474 の位置は、最後に受けた Vision 座標に戻っている。機体が惰走していると実際の位置と離れるので、
+// 再開直後にその位置で制御すると、一瞬だけ大きな速度が出る。G474 は feedback に、反映済みの指令の
+// check_counter を返すので、再開後に送った番号が返るまで位置を使わない。起動直後も同じ扱いにする。
+struct PositionResync
+{
+  bool waiting = true;
+  bool sent = false;
+  uint8_t first_counter = 0;
+  uint64_t first_sent_ms = 0;
+  uint8_t last_echo = 0;
+  uint8_t echo_before_send = 0;  // 送り始めたときの返事。変わらないまま番号が一巡しても、新しい返事とみなさない
+
+  void onCommandStale()
+  {
+    waiting = true;
+    sent = false;
+  }
+
+  // 新しい指令を G474 へ送った。番号は一巡するので、返事が無いまま古くなった起点は取り直す。
+  void onFreshCommandSent(uint8_t counter, uint64_t now_ms)
+  {
+    if (!waiting || (sent && now_ms - first_sent_ms <= 100)) return;
+    sent = true;
+    first_counter = counter;
+    first_sent_ms = now_ms;
+    echo_before_send = last_echo;
+  }
+
+  void onFeedback(uint8_t echoed_counter, uint8_t last_sent_counter)
+  {
+    last_echo = echoed_counter;
+    if (!waiting || !sent || echoed_counter == echo_before_send) return;
+    const auto distance = [this](uint8_t counter) { return (counter + 201 - first_counter) % 201; };
+    if (echoed_counter <= 200 && distance(echoed_counter) <= distance(last_sent_counter)) waiting = false;
+  }
+};
 
 // 空スロット (コマンド 64 バイトが全ゼロ) か。
 //
