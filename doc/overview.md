@@ -20,6 +20,7 @@ specsの実装参照リンク → 担当repoの実装・操作文書
 - [位置制御設定パケット](../specs/common/config_packet.md)
 - [Main共通feedback](../specs/common/feedback_packet.md)
 - [停止判定とタイムアウト](../specs/common/safety_stop.md)
+- [MainネットワークGUIのドリブラー・充電・キック操作](host_tools.md#極座標モードの補機操作)
 - [MCUの版照会と差分更新](firmware_update.md#共通の照会と差分更新)、[Orionの更新仕様](../specs/common/firmware_update.md)、[Atlasの更新仕様](../specs/common/atlas_firmware_update.md)
 - [crane連携](../specs/pc/crane_integration.md)
 - [シミュレーション接続契約](../specs/pc/simulation.md)

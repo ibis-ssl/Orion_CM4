@@ -23,6 +23,8 @@ class Sample:
     right: bool = False
     triggers: tuple = (0, 0)
     buttons: tuple = ()
+    circle: bool = False
+    square: bool = False
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,8 @@ class Intent:
     enabled: bool = False
     toggle_frame: bool = False
     calibrate: bool = False
+    dribble: bool = False
+    kick: int = 0  # 1はストレート、2はチップ。両方を離すまで再要求しない。
 
 
 def stick(x, y):
@@ -54,6 +58,8 @@ class PadControl:
         self.heading = 0.0
         self.previous_r1 = self.previous_triangle = True
         self.options_ready = False
+        self.kick_button = 0
+        self.kick_ready = False
 
     def update(self, sample, *, can_drive, can_calibrate, now):
         if sample is None:
@@ -68,13 +74,14 @@ class PadControl:
             if sum(dpad) == 1:
                 forward = float(sample.up) - float(sample.down)
                 left = float(sample.left) - float(sample.right)
-        if not can_drive or sample.cross or sample.options or sample.l1:
+        released = not (sample.cross or sample.triangle or sample.circle or sample.square)
+        if not can_drive or sample.options or sample.l1:
             self.enabled = self.neutral_seen = False
         elif not sample.r1:
             self.enabled = False
-            self.neutral_seen = neutral
+            self.neutral_seen = neutral and released
         elif not self.previous_r1:
-            self.enabled = self.neutral_seen and neutral
+            self.enabled = self.neutral_seen and neutral and released
             self.neutral_seen = False
         self.previous_r1 = sample.r1
 
@@ -84,18 +91,29 @@ class PadControl:
         elif math.hypot(sample.right_x, sample.right_y) >= 16384:
             self.heading = math.atan2(-sample.right_x, -sample.right_y)
 
-        idle = not sample.r1 and neutral and not sample.cross and not sample.l1
+        idle = not sample.r1 and neutral and not (sample.cross or sample.circle or sample.square or sample.l1)
         toggle = idle and sample.triangle and not self.previous_triangle
         self.previous_triangle = sample.triangle
         # 接続・復帰時の押しっぱなしや、中止後の自動再開を避ける。
         if not sample.options:
             self.options_ready = True
-        elif not (idle and can_calibrate):
+        elif not (idle and not sample.triangle and can_calibrate):
             self.options_ready = False
         calibrate = sample.options and self.options_ready
 
         scale = 1.0 if self.enabled else 0.0
-        return Intent(forward * scale, left * scale, self.heading, self.enabled, toggle, calibrate)
+        # 通信スレッドとGUIの周期がずれても、押下状態はMainの立ち上がり判定まで維持する。
+        button = int(sample.cross) + 2 * int(sample.triangle)
+        if not self.enabled or not button:
+            self.kick_button = 0
+            self.kick_ready = self.enabled and not button
+        elif self.kick_ready:
+            self.kick_button = button if button in (1, 2) else 0
+            self.kick_ready = False
+        elif button != self.kick_button:
+            self.kick_button = 0
+        return Intent(forward * scale, left * scale, self.heading, self.enabled, toggle, calibrate,
+                      bool(self.enabled and sample.circle), self.kick_button)
 
 
 def _is_dualsense(name, guid):
@@ -190,6 +208,8 @@ class DualSense:
                           device.get_button(p.CONTROLLER_BUTTON_RIGHTSHOULDER),
                           device.get_button(p.CONTROLLER_BUTTON_LEFTSHOULDER), device.get_button(p.CONTROLLER_BUTTON_A),
                           device.get_button(p.CONTROLLER_BUTTON_Y), device.get_button(p.CONTROLLER_BUTTON_START),
+                          circle=bool(device.get_button(p.CONTROLLER_BUTTON_B)),
+                          square=bool(device.get_button(p.CONTROLLER_BUTTON_X)),
                           up=bool(device.get_button(p.CONTROLLER_BUTTON_DPAD_UP)),
                           down=bool(device.get_button(p.CONTROLLER_BUTTON_DPAD_DOWN)),
                           left=bool(device.get_button(p.CONTROLLER_BUTTON_DPAD_LEFT)),

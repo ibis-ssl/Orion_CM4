@@ -59,6 +59,22 @@ class DualSenseTest(unittest.TestCase):
         self.assertEqual(poll(None).heading, 0)
         self.assertFalse(poll(Sample(r1=True, right_x=20000)).enabled)
 
+    def test_face_buttons_cannot_arm_or_resume(self):
+        control = PadControl()
+
+        def step(**keys):
+            return control.update(Sample(**keys), can_drive=True, can_calibrate=True, now=0)
+
+        for key in ("square", "triangle", "circle", "cross"):
+            step()
+            self.assertFalse(step(r1=True, **{key: True}).enabled)
+            self.assertFalse(step(r1=True).enabled)
+        step()
+        self.assertTrue(step(r1=True).enabled)
+        self.assertTrue(step(r1=True, circle=True).dribble)
+        self.assertFalse(step(circle=True).dribble)
+        self.assertFalse(step(r1=True, circle=True).enabled)
+
     def test_wireless_identity(self):
         self.assertTrue(_is_dualsense("Wireless Controller", self.guid))
         self.assertFalse(_is_dualsense("Wireless Controller", self.guid.replace("e60c", "cc09")))
@@ -550,8 +566,22 @@ class NetworkGuiTest(unittest.TestCase):
             window.inputs["omega"].setValue(10)
             self.assertEqual(poll(10.29, r1=True)[8:10], frame[8:10])
             self.assertIn("+90.0°", window.vector.text())
-            self.assertTrue(poll(10.30, r1=True, cross=True)[22] & 8)
-            self.assertTrue(poll(10.32, r1=True)[22] & 8)
+            self.assertFalse(window.kicker.isChecked())
+            self.assertEqual(poll(10.30, r1=True, cross=True)[10], 0)
+            self.assertEqual(poll(10.302, r1=True, circle=True)[11], 20)
+            self.assertEqual(poll(10.304, r1=True, square=True)[50:54], b"KCK1")
+            self.assertEqual(poll(10.306, r1=True, square=True)[50:54], b"KCK1")
+            straight = poll(10.308, r1=True, cross=True)
+            self.assertEqual((straight[10], straight[22] & 2), (20, 0))
+            self.assertEqual(poll(10.31, r1=True, triangle=True, cross=True)[10], 0)
+            self.assertEqual(poll(10.312, r1=True, triangle=True)[10], 0)
+            poll(10.314, r1=True)
+            chip = poll(10.316, r1=True, triangle=True)
+            self.assertEqual((chip[10], chip[22] & 2), (20, 2))
+            self.assertEqual(poll(10.318)[50], 0)
+            self.assertTrue(window.kicker.isChecked())
+            self.assertEqual(poll(10.32, square=True)[50], 0)
+            self.assertFalse(window.kicker.isChecked())
             poll(10.34)
             self.assertEqual(poll(10.36, options=True)[22], 16)
             self.assertTrue(poll(10.38, options=True, cross=True)[22] & 8)

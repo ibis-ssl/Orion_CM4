@@ -475,6 +475,14 @@ void testSequenceAndSanitize()
   check(m5[FLAGS] == 0, "sanitize mode5 clears bit 6 and 7");
   check(m5[38] == 0xAB && m5[39] == 0xCD, "sanitize mode5 preserves byte 38..39");
   check(m5[61] == 0 && m5[62] == 0, "sanitize mode5 zeros seq");
+  m5[FLAGS] = 0x22;
+  m5[KICK_POWER] = m5[DRIBBLE_POWER] = 20;
+  memcpy(m5+50, "KCK1", 4);
+  sanitizeOutgoingCommand(m5, 5, m5[FLAGS]);
+  check(memcmp(m5+50, "KCK1", 4) == 0, "manual charge passes through");
+  applySafetyStop(m5);
+  check(m5[FLAGS] == 0x28 && !m5[KICK_POWER] && !m5[DRIBBLE_POWER] &&
+        !m5[50] && !m5[51] && !m5[52] && !m5[53], "manual stop clears actuators");
 }
 
 void testDiagPacketLayout()

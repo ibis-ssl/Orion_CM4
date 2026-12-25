@@ -17,7 +17,7 @@ from host.lib.feedback.packet import UDP_4WS_SYNC1
 MATCH_S = .25
 
 
-PAD = "left_x left_y right_x right_y r1 l1 cross triangle options up down left right".split()
+PAD = "left_x left_y right_x right_y r1 l1 cross circle square triangle options up down left right".split()
 COMMAND = "tx_s counter mode flags target_heading_deg speed_m_s direction_rad agility yaw_priority motion_profile corner_distance_m manual_distance strategy".split()
 TX = COMMAND + "gui_mode focused pad_connected".split() + PAD + ["l2", "r2", "packet_hex"]
 DIAG = (["ff_gate", "accel_ratio"]

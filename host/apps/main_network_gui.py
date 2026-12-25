@@ -289,7 +289,7 @@ class Console(QWidget):
                                "外周速度", self.field("outer", .01, 5, 3, 2, " m/s")))
         controls.addWidget(QLabel("△  座標表示の切替　／　十字キー  単方向入力"))
         help_text = QLabel("L1  モード切替　／　Options  中立で押している間、操舵を校正\n"
-                           "中立で R1 を押して操作。R1 解放・×・Esc で停止。")
+                           "中立で R1 を押して操作。R1 解放・Esc で停止。")
         help_text.setWordWrap(True)
         layout.addWidget(help_text)
         self.common = QWidget()
@@ -323,11 +323,23 @@ class Console(QWidget):
         self.profile.currentIndexChanged.connect(self.update_profile)
         self.agile.toggled.connect(self.update_profile)
         self.update_profile()
-        self.stop_button = QPushButton("■  停止   × / Esc")
+        self.kicker = QCheckBox("□  充電許可（R1 で 100 V、最長 15 秒）")
+        self.kicker.setChecked(False)
+        self.kicker.toggled.connect(self.kicker_changed)
+        self.ball_controls = QLabel("○ 長押し  ドリブラー　／　× ストレート　／　△ チップ")
+        layout.addWidget(self.kicker)
+        layout.addWidget(self.ball_controls)
+        self.stop_button = QPushButton("■  停止   Esc")
         self.stop_button.setObjectName("stop")
         self.stop_button.clicked.connect(self.stop)
         layout.addWidget(self.stop_button)
         return group
+
+    def kicker_changed(self, checked):
+        if self.intent.enabled and (not checked or self.intent.kick):
+            self.stop()
+        else:
+            self.write("充電許可 ON ／ R1 操作中のみ" if checked else "充電許可 OFF")
 
     def update_profile(self):
         active = self.agile.isChecked()
@@ -512,6 +524,14 @@ class Console(QWidget):
         struct.pack_into(">HH", data, 18, self.read("latency"), self.read("age"))
         if self.mode == 3:
             data[22] |= 1 << PAD_POLAR_BIT
+            if self.intent.enabled:
+                data[11] = 20 if self.intent.dribble else 0
+                if self.kicker.isChecked():
+                    data[50:54] = b"KCK1"
+                    if self.intent.kick:
+                        data[10] = 20
+                        if self.intent.kick == 2:
+                            data[22] |= 2
             speed, direction = self.polar()
             data[8:10] = encode_two_byte(self.intent.heading, math.pi)
             struct.pack_into(">H", data, 24, 32767+round(speed*1000))
@@ -552,6 +572,8 @@ class Console(QWidget):
                        (33,"候補角"), (41,"方式 / 反転 / 先読み / 巻き戻し"),
                        (46,"移動設定 / 距離 / 手動"), (50,"予約")]
         caption = "送信済み" if sent else "プレビュー"
+        if packet[23] & (1 << PAD_POLAR_BIT):
+            args[packet[24]] += [(51, "充電許可"), (55, "予約")]
         if packet[24] == 6:
             caption = "手動入力・PC 内のみ"
         html = f"<b>送信パケット　HEX　65 B　{caption}　#{packet[0]}</b>"
@@ -616,6 +638,8 @@ class Console(QWidget):
 
     def mode_changed(self):
         self.stop()
+        self.kicker.setVisible(self.mode == 3)
+        self.ball_controls.setVisible(self.mode == 3)
         self.common.setVisible(self.mode != 6)
         self.write(f"MODE  {self.tabs.tabText(self.tabs.currentIndex())}")
 
@@ -625,6 +649,7 @@ class Console(QWidget):
         self.controller.reset()
         self.calibrating = False
         self.intent = Intent()
+        self.kicker.setChecked(False)
         self.operation.setText("停止中")
 
     def show_diagnostics(self, data):
@@ -736,11 +761,17 @@ class Console(QWidget):
         focused = self.isActiveWindow()
         if focused and sample and self.sample and sample.l1 and not self.sample.l1:
             self.tabs.setCurrentIndex((self.tabs.currentIndex()+1) % self.tabs.count())
+        square_edge = sample and self.sample and sample.square and not self.sample.square
         self.sample = sample
         ready = focused and self.fresh and self.link is not None
         self.intent = self.controller.update(sample, can_drive=ready or (focused and self.mode == 6),
                                              can_calibrate=ready, now=now)
         self.update_profile()
+        if not ready or not sample:
+            self.kicker.setChecked(False)
+        elif self.mode == 3 and square_edge and not sample.options and not sample.l1:
+            if self.kicker.isChecked() or not (sample.cross or sample.triangle):
+                self.kicker.toggle()
         if self.calibrating != self.intent.calibrate:
             self.calibrating = self.intent.calibrate
             self.write("PAD    操舵校正要求を送信中" if self.calibrating else "PAD    操舵校正要求を解除")
@@ -753,10 +784,17 @@ class Console(QWidget):
         self.pad.set_axes(-self.intent.vy, -self.intent.vx)
         x, y, heading = self.vector_values()
         self.vector.setText(f"{'world' if self.world else 'body'}　vx {x:+.3f}　vy {y:+.3f} m/s　目標方位 {heading:+.1f}°")
+        actions = []
+        if self.mode == 3 and self.intent.enabled:
+            if self.intent.dribble:
+                actions.append("○ 回転要求")
+            if self.kicker.isChecked():
+                actions.append(("充電許可", "× ストレート要求", "△ チップ要求")[self.intent.kick])
         self.operation.setText("操舵校正要求中 ／ Options 解放で解除" if self.calibrating else
                                "停止 ／ DualSense 未接続" if not sample else
                                "停止 ／ 入力確認" if self.mode == 6 else
                                "停止 ／ feedback 待ち" if not self.fresh else
+                               " ／ ".join(actions) if actions else
                                "指令送信中 ／ R1 解放で停止" if self.intent.enabled else "停止 ／ 中立から R1")
 
     def poll(self):

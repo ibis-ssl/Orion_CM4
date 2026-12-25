@@ -66,6 +66,8 @@ inline void applySafetyStop(uint8_t * cmd)
   cmd[FLAGS] = (uint8_t)(cmd[FLAGS] | (uint8_t)(1u << STOP_EMERGENCY));
   cmd[KICK_POWER] = 0;
   cmd[DRIBBLE_POWER] = 0;
+  // Atlasの極座標手動操作だけが充電許可を持つ。
+  if (cmd[FLAGS] & 0x20U) memset(cmd + 50, 0, 4);
   cmd[FLAGS] = (uint8_t)(cmd[FLAGS] & (uint8_t)~(1u << ENABLE_CHIP));
 }
 
