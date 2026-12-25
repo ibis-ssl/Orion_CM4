@@ -1,5 +1,22 @@
 # MCUファームウェア更新
 
+## Cubie A7ZからAtlas Subを更新する
+
+MainにはSub更新対応のSPI版を使い、Atlas SubをCAN1に1台だけ接続する。CAN2ではC610とIDが重なる。SubにはASB1のCANブートローダーが必要になる。PCでSSH接続先のホスト鍵を確認してknown_hostsに登録し、Paramikoを用意する。A7ZのradxaユーザーのSSHとsudoに同じパスワードを使う構成を対象とする。
+
+全輪を浮かせ、指令送信、モーター、キック、充電、デバッグ操作を停止し、電源を維持する。AtlasSubBoard_V1で `python Script/build_can.py` を実行して表示された出力先のAtlasSubBoard.asbを使う。PCでこのリポジトリのルートから実行する。
+
+~~~powershell
+$pkg = "AtlasSubBoard.asbのフルパス"
+uv run --frozen --extra fleet python cm4/firmware/atlas_sub_remote.py info
+uv run --frozen --extra fleet python cm4/firmware/atlas_sub_remote.py plan $pkg
+uv run --frozen --extra fleet python cm4/firmware/atlas_sub_remote.py apply $pkg
+~~~
+
+既定の接続先は192.168.20.100。各操作中はatlas-spiが停止され、[保守転送](../specs/common/atlas_spi.md#atlas-subの保守転送)だけが使われる。planで対象と稼働版を照合する。applyでは一致時に書き込みが省略され、更新後にASB1APP1の版とCRC32Cが検査される。処理終了後は中継が再起動される。
+
+SSHが切れても起動済みの更新処理はA7Zで継続される。再接続後に `systemctl is-active atlas-sub-update` と `sudo journalctl -b -u atlas-sub-update` で確認する。更新中にMainをリセットしない。失敗後にASB1BOOTが返る場合は同じファイルでapplyをやり直す。消去後はアプリを確認するまでMainで駆動が禁止される。照会がタイムアウトした場合はCAN1の配線と給電を確認する。
+
 ## 共通の照会と差分更新
 
 先にSBCの `cm4/firmware/` 一式を揃える。Python 3.9以上とpyserialを使う。安定給電で全輪を浮かせ、走行・充電・キック・デバッグを止める。下記の機種別手順でUARTを使うサービスを停止してから、リポジトリ直下で実行する。通信が切れても処理が継続される端末を使う。
