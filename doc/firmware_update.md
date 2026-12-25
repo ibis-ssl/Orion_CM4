@@ -1,5 +1,44 @@
 # MCUファームウェア更新
 
+## Cubie A7Zから全基板をSPIで更新する
+
+PCからSSHでA7Zの0番機（192.168.20.100）に接続し、Main、Sub、ステアID 0、ID 1、電源の順でアプリを更新する。Main自身はJ15のSPI、SubとステアID 0はMainのCAN1、ステアID 1と電源はCAN2を使う。[保守転送](../specs/common/atlas_spi.md)と[停止・復旧条件](../specs/common/atlas_firmware_update.md)を参照する。
+
+### 準備
+
+- Mainは4WS_MainFWの `doc/atlas_update.md` に従い、J15に対応したブートとA/B版を初回にST-Linkで導入する。各周辺基板にも対応ブートが必要となる。ブート自体はこのツールの更新対象に含まれない。
+- A7Zで `atlas-spi` が稼働し、radxaユーザーで `/dev/spidev2.0` とPython 3のpyserialが使えることを確認する。PCのSSHでホスト鍵を確認し、known_hostsに登録する。SSHとsudoにはradxaユーザーの同じパスワードを使う。
+- 全輪を浮かせて固定し、GUI、走行指令、ドリブラー、充電、キック、RTT操作を終了する。更新が終わるまで全基板に給電する。照会だけの場合も中継が一時停止される。
+
+### PCでの実行
+
+Orion_CM4のルートで実行する。パスワードはプロンプトに入力する。対象は `info`、`main`、`sub`、`steer0`、`steer1`、`steer`（2枚）、`power`、`all` から選ぶ。
+
+~~~powershell
+uv run --frozen --extra fleet python -m host.apps.atlas_update --machine-no 0 info
+uv run --frozen --extra fleet python -m host.apps.atlas_update --machine-no 0 all
+uv run --frozen --extra fleet python -m host.apps.atlas_update --machine-no 0 all --apply
+~~~
+
+`info` で稼働版を確認する。対象だけを指定すると、既存の成果物と稼働版が照合される。`--apply` を付けると差分だけが書き込まれる。未使用側のMainは `INACTIVE` と表示され、更新の判定には稼働側の版が使われる。Main更新時は反対側へ書き込まれ、仮起動と確定後の両方で起動先、周辺起動、サイズ、ビルドID、CRC32Cが照合される。通常中継の復帰後にPCから停止指令が送られ、帰還のCRCと受理番号が10件照合される。走行前に操舵を初期化キャリブレーションする。
+
+`--build` を追加すると、照合前に対象をビルドする。ビルド時刻が変わると同じソースでも差分になる。内容を確認してから書き込む場合は、ビルドと照合を先に済ませ、次に `--build` を外して `--apply` を付ける。
+
+| 引数 | 既定のリポジトリ | 使用する成果物 |
+|---|---|---|
+| `--main-repo` | `../CubeProjects/4WS_MainFW` | `build/slot0/app.bin` と `build/slot1/app.bin` |
+| `--sub-repo` | `~/STM32CubeIDE/workspace_1.17.0/AtlasSubBoard_V1` | `build/can/<ビルドID>/AtlasSubBoard.asb` の最新。ファイル指定は `--package` |
+| `--steer-repo` | `../CubeProjects/G474_SWCLDvier` | `build/Release/G474_SWCLDvier.bin` |
+| `--power-repo` | `~/STM32CubeIDE/workspace_1.17.0/F303_boost` | `Debug/F303_boost_app.bin`。Windowsのmake.exeは `C:/ST` 以下のCubeIDEから検索し、`--make` で指定できる |
+
+### 更新が中断した場合
+
+A7Zで起動済みの更新処理はSSHが切れても継続される。再接続して `systemctl is-active atlas-sub-update` と `sudo journalctl -b -t <表示されたjob名> -o cat` を確認する。実行中は再起動や別の更新を行わない。失敗時は転送済みのファイルが表示された作業ディレクトリに残る。
+
+- Mainのブートで通信が途絶えた場合は30秒以上待ち、`info` を再実行する。確定済みなら差分を確認する。仮起動中は同じビルドで `main --confirm` を使う。3回未確定のまま起動した次の起動で旧版に戻る。
+- Subが `ASB1BOOT` で待機中なら、同じファイルで `sub --package <パス> --apply` を実行する。全基板の照会ができない間もSub単体で復旧できる。
+- ステアの互換CAN更新または電源の転送で失敗したら、Mainの電源と駆動禁止を維持する。失敗した1枚に対して `steer0 --recover`、`steer1 --recover`、`power --recover` のいずれかを使う。失敗状態、対象、サイズ、CRC32C、ビルドIDが一致すると先頭から再転送される。復旧中はビルドし直さない。
+
 ## Cubie A7ZからAtlas Subを更新する
 
 MainにはSub更新対応のSPI版を使い、Atlas SubをCAN1に1台だけ接続する。CAN2ではC610とIDが重なる。SubにはASB1のCANブートローダーが必要になる。PCでSSH接続先のホスト鍵を確認してknown_hostsに登録し、Paramikoを用意する。A7ZのradxaユーザーのSSHとsudoに同じパスワードを使う構成を対象とする。

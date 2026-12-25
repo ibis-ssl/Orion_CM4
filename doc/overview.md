@@ -1,6 +1,6 @@
 # 機体SBCとホストツールの概要
 
-OrionのRaspberry Pi CM4とAtlasのRadxa ZEROは、同じ `cm4/` のソースを使う。機種とSBCの組合せは[構成別設定](../cm4/deploy/profiles/)、機体番号は[個体設定](../SETUP.md)に置く。Cubie A7Zは通常配備の対象外。[Cubie A7Z経由のSub更新](firmware_update.md#cubie-a7zからatlas-subを更新する)はMainのCAN1を使う。Cubie A7Zの0番機には[UDPとSPI2の中継](bridge.md#cubie-a7zの指令と帰還)を個別に導入する。Windows/Linuxのホストツールは[フリート台帳](fleet.md)で機体を選択する。
+OrionのRaspberry Pi CM4とAtlasのRadxa ZEROは、同じ `cm4/` のソースを使う。機種とSBCの組合せは[構成別設定](../cm4/deploy/profiles/)、機体番号は[個体設定](../SETUP.md)に置く。Cubie A7Zは通常配備の対象外。[Cubie A7Z経由のFW更新](firmware_update.md#cubie-a7zから全基板をspiで更新する)にはMainのJ15を使い、Sub、ステア2枚、電源へはCANで転送する。Cubie A7Zの0番機には[UDPとSPI2の中継](bridge.md#cubie-a7zの指令と帰還)を個別に導入する。Windows/Linuxのホストツールは[フリート台帳](fleet.md)で機体を選択する。
 
 Atlas ZEROは `orion-bridge.target` で指令と帰還を直接起動する。[車輪とVisionによる移動推定](bridge.md#atlasの移動推定)は帰還ブリッジで処理される。[Atlas ZEROのFW更新](firmware_update.md#atlasの更新)にはJ13を使う。カメラと位置制御は対象外。Mainの同期値から判別できるのは機種で、SBCの特定には個体設定を使う。
 

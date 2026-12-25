@@ -87,7 +87,7 @@ Docker build context は `host/robot-manager/` です。
 | [制御パケット](specs/common/control_packet.md)、[設定パケット](specs/common/config_packet.md) | [ブリッジ](doc/bridge.md)、[位置制御](doc/position_control.md) |
 | [フィードバック](specs/common/feedback_packet.md) | [ホストツール](doc/host_tools.md) |
 | [停止判定](specs/common/safety_stop.md) | [カメラ](doc/camera.md) |
-| [MCU更新](specs/common/firmware_update.md) | [AtlasのJ13更新](doc/firmware_update.md#atlasの更新)、[Orionの更新](doc/firmware_update.md#orionの更新)、[フリート管理](doc/fleet.md) |
+| [MCU更新](specs/common/firmware_update.md) | [A7ZのSPI更新](doc/firmware_update.md#cubie-a7zから全基板をspiで更新する)、[AtlasのJ13更新](doc/firmware_update.md#atlasの更新)、[Orionの更新](doc/firmware_update.md#orionの更新)、[フリート管理](doc/fleet.md) |
 | [シミュレーション連携](specs/pc/simulation.md) | [sim運用](doc/simulation.md) |
 
 [開発と文書のルール](doc/development.md)に従って更新します。

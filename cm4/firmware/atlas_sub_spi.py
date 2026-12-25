@@ -21,12 +21,13 @@ class SpiBus(sub.Bus):
 
     def exchange(self, packet):
         import fcntl
-        tx = ctypes.create_string_buffer(packet, 32)
-        rx = ctypes.create_string_buffer(32)
+        length = len(packet)
+        tx = ctypes.create_string_buffer(packet, length)
+        rx = ctypes.create_string_buffer(length)
         msg = struct.pack("=QQIIHBBI", ctypes.addressof(tx), ctypes.addressof(rx),
-                          32, 5000000, 0, 8, 0, 0)
+                          length, 5000000, 0, 8, 0, 0)
         time.sleep(0.0005)
-        if fcntl.ioctl(self.fd, 0x40206B00, bytearray(msg)) != 32:
+        if fcntl.ioctl(self.fd, 0x40206B00, bytearray(msg)) != length:
             raise IOError("short SPI transfer")
         return rx.raw
 

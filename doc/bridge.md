@@ -162,7 +162,7 @@ a7z-spi-probe --hz 1000000 --count 1000
 
 ## Cubie A7Zの指令と帰還
 
-0番機では上記の配線とオーバーレイを使い、Mainに `Script/build_atlas.ps1 -Spi` のFWを搭載する。[Atlas Subの更新](firmware_update.md#cubie-a7zからatlas-subを更新する)にはJ15を使う。J13 UARTを使うMain自身のFW更新には別途配線が必要になる。A7Z側ではradxaユーザーとspidevグループを使う。リポジトリのルートから次を実行する。
+0番機では上記の配線とオーバーレイを使い、Mainに `Script/build_atlas.ps1` のFWを搭載する。[全基板のFW更新](firmware_update.md#cubie-a7zから全基板をspiで更新する)にもJ15を使う。A7Z側ではradxaユーザーとspidevグループを使う。リポジトリのルートから次を実行する。
 
 ~~~sh
 bash cm4/build.sh --no-tests --targets=bridge

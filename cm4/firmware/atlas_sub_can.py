@@ -85,7 +85,10 @@ class Bus:
         raise TimeoutError(f"Atlas identification/version timeout, expected {expected}")
 
     def command(self, op, token, value=0):
-        for _ in range(3):
+        # 消去以外は同じトークンで応答欠落を補い、周期的なCAN競合を避ける。
+        for attempt in range(3 if op == 2 else 12):
+            if attempt:
+                time.sleep(.002 + ((attempt * 7) % 13) * .001)
             self.send(0x610, struct.pack("<BBBBI", op, 4, token, 0, value))
             for cid, data in self.receive(2 if op == 2 else 0.35):
                 if cid != 0x654 or len(data) != 8:

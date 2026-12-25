@@ -127,7 +127,9 @@ def execute(machine, read, write, images, expected, apply):
             value += f" size={v.size}"
         if v and name.startswith("steer"):
             value += " CAN=" + ("v2" if v.v2 else "legacy")
-        if name in expected and v:
+        if name in SLOTS and name != inv.running:
+            value += " INACTIVE"
+        elif name in expected and v:
             value += " SAME" if v.matches(expected[name]) else " DIFFERENT"
         print(name, value)
     if not expected:
