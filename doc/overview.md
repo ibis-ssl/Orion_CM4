@@ -1,6 +1,6 @@
 # 機体SBCとホストツールの概要
 
-OrionのRaspberry Pi CM4とAtlasのRadxa ZEROは、同じ `cm4/` のソースを使う。機種とSBCの組合せは[構成別設定](../cm4/deploy/profiles/)、機体番号は[個体設定](../SETUP.md)に置く。CubieA7Zの構成は無効。Windows/Linuxのホストツールは[フリート台帳](fleet.md)で機体を選択する。
+OrionのRaspberry Pi CM4とAtlasのRadxa ZEROは、同じ `cm4/` のソースを使う。機種とSBCの組合せは[構成別設定](../cm4/deploy/profiles/)、機体番号は[個体設定](../SETUP.md)に置く。Cubie A7Zは通常配備の対象外。[SPI2の疎通試験](bridge.md#cubie-a7zのspi2疎通試験)は単体で実行する。Windows/Linuxのホストツールは[フリート台帳](fleet.md)で機体を選択する。
 
 Atlas ZEROは `orion-bridge.target` で指令と帰還を直接起動する。[車輪とVisionによる移動推定](bridge.md#atlasの移動推定)は帰還ブリッジで処理される。[Atlas専用のFW更新](firmware_update.md#atlasの更新)にはJ13を使う。カメラと位置制御は対象外。Mainの同期値から判別できるのは機種で、SBCの特定には個体設定を使う。
 

@@ -1,0 +1,42 @@
+// Cubie A7Z Power V1のJ13をSPI2の専用バスとして使用する。
+/dts-v1/;
+/plugin/;
+
+&pio {
+    atlas_spi_data: atlas-spi-data {
+        pins = "PB1", "PB2", "PB3";
+        function = "spi2";
+        drive-strength = <10>;
+    };
+    atlas_spi_cs: atlas-spi-cs {
+        pins = "PB0";
+        function = "spi2";
+        drive-strength = <10>;
+        bias-pull-up;
+    };
+    atlas_spi_sleep: atlas-spi-sleep {
+        pins = "PB0", "PB1", "PB2", "PB3";
+        function = "gpio_in";
+    };
+};
+
+&spi2 {
+    #address-cells = <1>;
+    #size-cells = <0>;
+    clock-frequency = <50000000>;
+    pinctrl-0 = <&atlas_spi_data &atlas_spi_cs>;
+    pinctrl-1 = <&atlas_spi_sleep>;
+    pinctrl-names = "default", "sleep";
+    sunxi,spi-bus-mode = <1>;
+    sunxi,spi-cs-mode = <0>;
+    status = "okay";
+
+    spidev@0 {
+        compatible = "rohm,dh2228fv";
+        reg = <0>;
+        spi-max-frequency = <5000000>;
+        spi-rx-bus-width = <1>;
+        spi-tx-bus-width = <1>;
+        status = "okay";
+    };
+};

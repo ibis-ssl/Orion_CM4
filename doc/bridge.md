@@ -59,7 +59,7 @@ feedbackは`127.0.0.1`にbindして受け、`robot_feedback_packet.h`の共有�
 
 `-n`には機体IDではなくCM4のIP末尾を渡す。たとえばID 4では`-n 104`とする。`lancher.py`が自動設定する。外部宛先は[ネットワーク仕様](../specs/common/system_overview.md#機体番号とネットワーク)、内部宛先は`127.0.0.1:(50000 + n)`である。
 
-Orionと4WSのUART受信は[共通ヘッダ](../specs/common/feedback_packet.md#ヘッダ)で機種を識別し、Orionの共通帰還はそのまま両宛先へ送る。4WSのSPI受信は未実装である。
+Orionと4WSのUART受信は[共通ヘッダ](../specs/common/feedback_packet.md#ヘッダ)で機種を識別し、Orionの共通帰還はそのまま両宛先へ送る。4WSのSPI経由の共通帰還は未実装である。
 
 ### Atlasの移動推定
 
@@ -130,3 +130,32 @@ sudo systemctl start control_server.service
 ```powershell
 python -m unittest host.lib.feedback.test_packet_layout host.lib.feedback.test_receiver
 ```
+
+## Cubie A7ZのSPI2疎通試験
+
+CubieA7Z_Power_V1のJ13とmother_4steer_v3のJ15を専用バスで接続する。電源を別配線で供給する場合はJ13の6番を空ける。MainのPC6がプルアップ入力になる疎通試験対応FWを先に書き込む。PC6を出力する旧FWに戻す場合は先にハーネスを外す。
+
+| 信号 | A7Z物理ピン | Power J13 | Main J15 | STM32 |
+|---|---:|---:|---:|---|
+| CS | 7 | 1 | 2 | PC6 |
+| SCK | 11 | 2 | 3 | PB13 |
+| MOSI | 29 | 3 | 5 | PB15 |
+| MISO | 31 | 4 | 4 | PB14 |
+| GND | GND | 5 | 1 | GND |
+
+Radxa OSでこのリポジトリのルートから次を実行する。PB0〜PB3を使う他のオーバーレイと併用しない。
+
+~~~sh
+sudo dtc -@ -I dts -O dtb -o /boot/dtbo/a7z-spi2.dtbo cm4/hardware/a7z-spi2.dts
+sudo u-boot-update
+sudo install -m 755 cm4/bridge/spi_probe.py /usr/local/bin/a7z-spi-probe
+sudo reboot
+~~~
+
+再接続後、spidevグループのユーザーで次を実行する。
+
+~~~sh
+a7z-spi-probe --hz 1000000 --count 1000
+~~~
+
+/dev/spidev2.0をMode 0で使用する。最初に同期用の転送を入れ、前回の要求に対する応答を128バイトすべて照合する。不一致があれば終了コード1を返す。試験中に同じデバイスを他のプロセスから使用しない。機体の制御指令や共通帰還は扱わない。
