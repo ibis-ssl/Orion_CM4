@@ -59,7 +59,7 @@ feedbackは`127.0.0.1`にbindして受け、`robot_feedback_packet.h`の共有�
 
 `-n`には機体IDではなくCM4のIP末尾を渡す。たとえばID 4では`-n 104`とする。`lancher.py`が自動設定する。外部宛先は[ネットワーク仕様](../specs/common/system_overview.md#機体番号とネットワーク)、内部宛先は`127.0.0.1:(50000 + n)`である。
 
-Orionと4WSのUART受信は[共通ヘッダ](../specs/common/feedback_packet.md#ヘッダ)で機種を識別し、Orionの共通帰還はそのまま両宛先へ送る。4WSのSPI経由の共通帰還は未実装である。
+Orionと4WSのUART受信は[共通ヘッダ](../specs/common/feedback_packet.md#ヘッダ)で機種を識別し、Orionの共通帰還はそのまま両宛先へ送る。Cubie A7ZではSPI2から読み出した4WSの共通帰還も同じ経路で配信する。
 
 ### Atlasの移動推定
 
@@ -152,10 +152,27 @@ sudo install -m 755 cm4/bridge/spi_probe.py /usr/local/bin/a7z-spi-probe
 sudo reboot
 ~~~
 
-再接続後、spidevグループのユーザーで次を実行する。
+再接続後、spidevグループのユーザーで次を実行する。中継を導入済みの場合は、先に `sudo systemctl stop atlas-spi` を実行し、試験後に `sudo systemctl start atlas-spi` で戻す。
 
 ~~~sh
 a7z-spi-probe --hz 1000000 --count 1000
 ~~~
 
 /dev/spidev2.0をMode 0で使用する。最初に同期用の転送を入れ、前回の要求に対する応答を128バイトすべて照合する。不一致があれば終了コード1を返す。試験中に同じデバイスを他のプロセスから使用しない。機体の制御指令や共通帰還は扱わない。
+
+## Cubie A7Zの指令と帰還
+
+0番機では上記の配線とオーバーレイを使い、Mainに `Script/build_atlas.ps1 -Spi` のFWを搭載する。J13 UARTを使うMainのFW更新には別途配線が必要になる。A7Z側ではradxaユーザーとspidevグループを使う。リポジトリのルートから次を実行する。
+
+~~~sh
+bash cm4/build.sh --no-tests --targets=bridge
+sudo install -d /opt/atlas-spi
+sudo install -m755 cm4/bin/ai_cmd_v2.out cm4/bin/robot_feedback.out cm4/bridge/atlas_spi.py /opt/atlas-spi/
+sudo install -m644 cm4/deploy/systemd/atlas-spi.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now atlas-spi
+~~~
+
+wlan0に192.168.20.100が付くと2プロセスが起動される。UDP 12345で受けた指令は専用ソケットで帰還側に渡される。帰還側だけが/dev/spidev2.0を開き、[SPI2転送](../specs/common/atlas_spi.md)を繰り返す。待機中の指令は8 ms未満の最新1件だけを送る。片方が終了すると両方が再起動される。UART版と同時に起動しない。
+
+PCからUDP 12360で共通帰還を購読し、停止指令の番号と帰還のbyte 3を照合する。駆動状態、制御診断、操舵範囲、移動推定診断は224.5.20.100のUDP 50400で受信する。

@@ -36,6 +36,7 @@
 #include <unistd.h>
 
 #include <boost/array.hpp>
+#include "atlas_spi.h"
 #include <boost/asio.hpp>
 #include <cmath>
 #include <cstring>
@@ -475,7 +476,9 @@ int main(int argc, char * argv[])
   if (!validateOptions(argc, argv)) return 1;
 
   printf("debug mode : %d\n", debug_mode_enabled);
-  printf("UART %s %d bps\n", serial_port_path, uart_baudrate);
+  const int spi_fd = atlas_spi::channel();
+  if (spi_fd >= 0) printf("Atlas SPI2 Mode 0 5 MHz\n");
+  else printf("UART %s %d bps\n", serial_port_path, uart_baudrate);
   printf("ID %d%s\n", machine_id, robot_id_explicit ? " (--robot-id 指定)" : " (wlan0 から検出)");
   printf("AI cmd UDP %d / local cam UDP %d / feedback UDP 127.0.0.1:%d / config UDP %d\n", ai_cmd_port, local_cam_port, feedback_port, config_port);
   printf("passthrough %d / path-follow %d / tx rate %d Hz (%lld ms)\n", passthrough_forced, path_follow_enabled, tx_rate_hz, tx_period_ms);
@@ -585,11 +588,14 @@ int main(int argc, char * argv[])
   const sockaddr_in diag_dst = orion::makeDiagDestAddr(machine_id, diag_port - machine_id);
 
   boost::asio::io_service io;
-  boost::asio::serial_port serial(io, serial_port_path);
-  serial.set_option(boost::asio::serial_port_base::baud_rate(uart_baudrate));
-  serial.set_option(boost::asio::serial_port_base::character_size(8));
-  serial.set_option(boost::asio::serial_port_base::parity(boost::asio::serial_port_base::parity::none));
-  serial.set_option(boost::asio::serial_port_base::stop_bits(boost::asio::serial_port_base::stop_bits::one));
+  boost::asio::serial_port serial(io);
+  if (spi_fd < 0) {
+    serial.open(serial_port_path);
+    serial.set_option(boost::asio::serial_port_base::baud_rate(uart_baudrate));
+    serial.set_option(boost::asio::serial_port_base::character_size(8));
+    serial.set_option(boost::asio::serial_port_base::parity(boost::asio::serial_port_base::parity::none));
+    serial.set_option(boost::asio::serial_port_base::stop_bits(boost::asio::serial_port_base::stop_bits::one));
+  } else if (machine != "atlas") { return 1; }
 
   char pre_check_cnt = 0;
   uint8_t tx_check_counter = 0;
@@ -944,7 +950,8 @@ int main(int argc, char * argv[])
     } else if (do_send) {
       const int64_t write_realtime_ns = timing_trace.enabled ? clockNs(CLOCK_REALTIME) : 0;
       const int64_t write_begin_ns = timing_trace.enabled ? clockNs(CLOCK_MONOTONIC) : 0;
-      const size_t written = serial.write_some(boost::asio::buffer(uart_tx_buf, sizeof(uart_tx_buf)));
+      const size_t written = spi_fd >= 0 ? atlas_spi::submit(spi_fd, uart_tx_buf) :
+        serial.write_some(boost::asio::buffer(uart_tx_buf, sizeof(uart_tx_buf)));
       const int64_t write_end_ns = timing_trace.enabled ? clockNs(CLOCK_MONOTONIC) : 0;
       appendTimingRecord(&timing_trace,
         {"tx", latest_rx_sequence, (uint8_t)uart_tx_buf[CHECK_COUNTER],

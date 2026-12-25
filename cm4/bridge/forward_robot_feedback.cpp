@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include <boost/array.hpp>
+#include "atlas_spi.h"
 #include <boost/asio.hpp>
 #include <cstdlib>
 #include <cstring>
@@ -90,7 +91,6 @@ int getUartBaudrate(int argc, char * argv[])
 int main(int argc, char * argv[])
 {
   printf("start");
-  printf("UART baud : 1000000 bps");
 
   int machine_number = getMachineNumber(argc, argv);
   int uart_baudrate = getUartBaudrate(argc, argv);
@@ -103,9 +103,11 @@ int main(int argc, char * argv[])
   printf("target_ip : %s", multicast_ip);
   printf("machine_ip : %s", machine_ip);
 
-  printf("UART %d bps\n", uart_baudrate);
+  const int spi_fd = atlas_spi::channel();
+  if (spi_fd >= 0) printf("Atlas SPI2 Mode 0 5 MHz\n");
+  else printf("UART %d bps\n", uart_baudrate);
 
-  char buf[PACKET_SIZE];
+  char buf[atlas_spi::batch];
 
   /**
    * シリアル通信の設定
@@ -114,14 +116,18 @@ int main(int argc, char * argv[])
   boost::asio::io_service io;
   const char *configured_port = std::getenv("ORION_CM4_SERIAL_PORT");
   const char *serial_port = (configured_port && *configured_port) ? configured_port : SERIAL_PORT;
-  boost::asio::serial_port serial(io, serial_port);
-  serial.set_option(boost::asio::serial_port_base::baud_rate(uart_baudrate));
-  serial.set_option(boost::asio::serial_port_base::character_size(8 /* data bits */));
-  serial.set_option(boost::asio::serial_port_base::parity(boost::asio::serial_port_base::parity::none));
-  serial.set_option(boost::asio::serial_port_base::stop_bits(boost::asio::serial_port_base::stop_bits::one));
-  boost::system::error_code error;
+  atlas_spi::Link spi;
+  boost::asio::serial_port serial(io);
+  if (spi_fd < 0) {
+    serial.open(serial_port);
+    serial.set_option(boost::asio::serial_port_base::baud_rate(uart_baudrate));
+    serial.set_option(boost::asio::serial_port_base::character_size(8 /* data bits */));
+    serial.set_option(boost::asio::serial_port_base::parity(boost::asio::serial_port_base::parity::none));
+    serial.set_option(boost::asio::serial_port_base::stop_bits(boost::asio::serial_port_base::stop_bits::one));
+    boost::system::error_code error;
 
-  flush_serial_port(serial, flush_receive, error);
+    flush_serial_port(serial, flush_receive, error);
+  } else { spi.openDevice(); }
 
   /**
    * UDP通信の設定
@@ -205,7 +211,9 @@ int main(int argc, char * argv[])
   FeedbackStream stream;
   AtlasOdometry odometry;
   while (true) {
-    size_t n = serial.read_some(boost::asio::buffer(buf, sizeof(buf)));
+    if (spi_fd >= 0) { stream = FeedbackStream{}; usleep(2000); }
+    size_t n = spi_fd >= 0 ? spi.exchange(spi_fd, buf) :
+      serial.read_some(boost::asio::buffer(buf, PACKET_SIZE));
     poll_subscribers();
     for (size_t i = 0; i < n; ++i) {
       stream.feed(static_cast<uint8_t>(buf[i]), [&](const uint8_t * frame) {

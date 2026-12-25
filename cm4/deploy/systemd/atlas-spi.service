@@ -1,0 +1,17 @@
+# Cubie A7Zの0番機でUDP指令・帰還とSPI2を一緒に起動する。
+[Unit]
+Description=Atlas 0 UDP and SPI2 bridge
+After=network-online.target a7z-low-power.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=radxa
+SupplementaryGroups=spidev
+ExecStartPre=/bin/sh -c 'until /usr/sbin/ip -4 -o addr show dev wlan0 | grep -Fq " 192.168.20.100/"; do sleep 1; done'
+ExecStart=/usr/bin/python3 /opt/atlas-spi/atlas_spi.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
