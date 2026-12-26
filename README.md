@@ -1,3 +1,5 @@
+> **開発先を [ibis-ssl/robots](https://github.com/ibis-ssl/robots) に移しました。** 変更・不具合報告・最新の資料の確認には移行先を使ってください。
+
 # Orion_CM4
 
 Orion（Raspberry Pi CM4）とAtlas（Radxa ZERO）のSBC共通ブリッジ、カメラ、ホストツールを管理します。CubieA7Zの構成は無効です。
